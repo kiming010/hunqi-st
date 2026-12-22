@@ -772,7 +772,7 @@ add('文件夹路线：选文件夹→存档→整理→删角色→唤醒', asy
     const short = await ui.press('memory_box_save');
     const old = await fs.readdir(path.join(charDir, 'chats', '_old')).catch(() => []);
     t.check('删了几条再存：旧版本进了 _old，一字不差', old.length === 1 && await fs.readFile(path.join(charDir, 'chats', '_old', old[0]), 'utf8') === disk[`${one}.jsonl`], old.join('、'));
-    t.check('告诉用户变短了', short.toasts.some(x => x.kind === 'warning' && x.msg.includes('少了 4 条')), short.toasts.map(x => x.msg).join('；'));
+    t.check('告诉用户旧版本留着', short.toasts.some(x => x.kind === 'warning' && x.msg.includes('（4 条）')), short.toasts.map(x => x.msg).join('；'));
     t.check('U 盘里现在是短的那份', await inBox(`${one}.jsonl`) === (await chatsOnDisk(st, avatar))[`${one}.jsonl`]);
 
     // 整段删掉再存：U 盘里还在
@@ -874,7 +874,7 @@ add('文件夹路线：特殊名字写进真的磁盘', async t => {
 });
 cases.at(-1).needsScreen = true;
 
-add('取舍：现在的规矩下会丢原话的三种情况（只记录，不算错）', async t => {
+add('删了几条又接着聊：原话不能丢', async t => {
     const st = await t.st();
     const screen = await t.screen();
     const box = path.join(t.dir, 'usb');
@@ -894,7 +894,7 @@ add('取舍：现在的规矩下会丢原话的三种情况（只记录，不算
     for (let i = 1; i <= 3; i++) await ui.send(`新话 ${i}。`);
     await ui.press('memory_box_save');
     const all = (await Promise.all((await fs.readdir(dir, { recursive: true })).filter(f => f.endsWith('.jsonl')).map(f => fs.readFile(path.join(dir, f), 'utf8')))).join('\n');
-    t.note(`一、删了 4 条又聊了 6 条再存：被删的"旧话 2"在记忆盒子里${all.includes('旧话 2。') ? '还在' : '没了（聊天没变短，不算"变短"，没进 _old）'}`);
+    t.check('删了 4 条又聊了 6 条再存：被删的话在记忆盒子里还在', all.includes('旧话 2。') && all.includes('旧话 3。'), (await fs.readdir(path.join(dir, 'chats', '_old')).catch(() => [])).join('、') || '没有 _old');
 
     // 二、整理过以后删几条，再聊回同样多
     await ui.summarize();
@@ -903,17 +903,16 @@ add('取舍：现在的规矩下会丢原话的三种情况（只记录，不算
     const n = model.state.requests.length;
     const again = await ui.summarize();
     const asked = model.state.requests.slice(n).map(r => r.text).join();
-    t.note(`二、整理过、删 4 条、又聊 4 条，再整理：新的 4 条${asked.includes('后来的话 1') ? '整理进去了' : '没整理进去'}（${again.toasts.map(x => x.msg).join('；')}）`);
+    t.check('整理过、删 4 条、又聊 4 条，再整理：新的 4 条整理进去了', asked.includes('后来的话 1') && !asked.includes('新话 1'), again.msg);
 
     // 三、存完以后删掉几条、又说了新的，总数比存档少，这时唤醒
     await ui.press('memory_box_save');
     await ui.deleteMessagesFrom(3);
     await ui.send('存档里没有的话。');
-    await ui.press('memory_box_wake');
+    const wake = await ui.press('memory_box_wake');
     await ui.idle();
     const now = await chatsOnDisk(st, avatar);
-    const backups = await fs.readdir(path.join(st.user, 'backups'));
-    const inBackup = (await Promise.all(backups.filter(f => f.startsWith('chat_')).map(f => fs.readFile(path.join(st.user, 'backups', f), 'utf8')))).some(x => x.includes('存档里没有的话。'));
-    t.note(`三、酒馆里较短、但有存档里没有的话，唤醒后：那句话在酒馆里${now[file].includes('存档里没有的话。') ? '还在' : '没了'}，在 ST 自己的 backups 文件夹里${inBackup ? '有' : '没有'}`);
+    t.check('酒馆里较短、但有存档里没有的话：唤醒不能盖掉', now[file].includes('存档里没有的话。'));
+    t.check('告诉用户为什么没动、怎么办', wake.toasts.some(x => x.kind === 'warning' && x.msg.includes('先在酒馆里删掉这段')), wake.msg);
 });
 cases.at(-1).needsScreen = true;

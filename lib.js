@@ -6,7 +6,7 @@
 //   characters/<character_id>/character.json          这个 TA 的清单
 //   characters/<character_id>/card.png           角色卡原件（ST 导出的 PNG）
 //   characters/<character_id>/chats/*.jsonl      聊天原件，一个字节不改
-//   characters/<character_id>/chats/_old/        酒馆里聊天变短时，留下的旧版本
+//   characters/<character_id>/chats/_old/        酒馆里删了、改了以前存过的话时，留下的旧版本
 //   characters/<character_id>/summary/*.json     摘要（从原话算出来的，可以重算，永远不覆盖原话）
 
 export const FORMAT_VERSION = 1;
@@ -27,6 +27,26 @@ export function parseJsonl(raw) {
         try { out.push(JSON.parse(line)); } catch { /* 坏行跳过 */ }
     }
     return out;
+}
+
+/**
+ * 旧的里有、新的里找不到的原话有几条（只比说了什么，重复的话按次数算）。
+ * 划走的 swipe 还留在消息里，不算丢。
+ * @param {object[]} before 消息，不含表头
+ * @param {object[]} after
+ */
+export function countLost(before, after) {
+    const left = new Map();
+    for (const m of after) {
+        for (const t of new Set([m?.mes, ...(Array.isArray(m?.swipes) ? m.swipes : [])])) left.set(t, (left.get(t) ?? 0) + 1);
+    }
+    let lost = 0;
+    for (const m of before) {
+        const n = left.get(m?.mes) ?? 0;
+        if (n) left.set(m.mes, n - 1);
+        else lost++;
+    }
+    return lost;
 }
 
 export async function sha256(text) {
@@ -140,7 +160,7 @@ function summaryName(chatFile) {
 
 /**
  * 把一个 TA 存进记忆盒子。
- * 规矩：聊天原样存；内容没变就不写；酒馆里的聊天变短了（删了消息），旧版本先留进 _old 再覆盖；
+ * 规矩：聊天原样存；内容没变就不写；酒馆里删了、改了以前存过的话，旧版本先留进 _old 再覆盖；
  * 记忆盒子里有、酒馆里已经没有的聊天，原样留着，永远不删。
  * @param {FileSystemDirectoryHandle} root 记忆盒子文件夹
  * @param {{charId:string, name:string, avatar:string, activeChat?:string, card?:Blob, chats:{file:string, raw:string}[]}} character
@@ -186,12 +206,14 @@ export async function saveCharacter(root, { charId, name, avatar, activeChat, ca
         const prevRaw = await readText(chatsDir, file);
         if (prevRaw !== null) {
             const prevCount = countMessages(prevRaw);
-            if (prevCount > count) {
+            // 光看条数不够：删了几条又接着聊，会比原来还长，删掉的话一样是没了
+            const lost = Math.max(prevCount - count, countLost(parseJsonl(prevRaw).slice(1), parseJsonl(raw).slice(1)));
+            if (lost > 0) {
                 const oldDir = await getDir(chatsDir, '_old', true);
                 const keptAs = `${file.replace(/\.jsonl$/, '')}.${stamp()}.jsonl`;
                 await writeFile(oldDir, keptAs, prevRaw);
                 manifest.kept_old.push({ file, kept_as: keptAs, messages: prevCount, kept_at: now });
-                report.kept.push({ file, lost: prevCount - count });
+                report.kept.push({ file, lost });
             }
         }
 
@@ -334,6 +356,17 @@ export function cleanText(s) {
 export function cleanReply(s) {
     const text = String(s ?? '').replace(/^[\s\S]*?<\/think(?:ing)?>/i, '');
     return /^\s*<think(?:ing)?>/i.test(text) ? '' : cleanText(text);
+}
+
+/**
+ * 从第几条开始接着整理。平时就是上次整理到的地方；
+ * 如果整理完以后删了几条、又聊回来，从第一条新的开始，不然它们会被当成整理过的。
+ */
+export function summaryStart(messages, prev) {
+    const covered = Math.min(Number(prev?.covered) || 0, messages.length);
+    const when = Date.parse(prev?.updated_at);
+    const fresh = messages.findIndex(m => Date.parse(m?.send_date) > when);
+    return fresh >= 0 ? Math.min(covered, fresh) : covered;
 }
 
 /**

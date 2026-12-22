@@ -9,7 +9,7 @@ import path from 'node:path';
 import {
     countMessages, parseJsonl, saveCharacter, listCharacters, loadCharacter,
     readSummary, writeSummary, chunkMessages, buildSummaryPrompt, putSummaryIntoChat, cleanText, cleanReply,
-    MemDir, zipDir, unzipToDir, crc32, findBoxRoot, findAvatarById,
+    MemDir, zipDir, unzipToDir, crc32, findBoxRoot, findAvatarById, countLost, summaryStart,
 } from '../lib.js';
 
 // ---------- 用 Node 的文件系统模拟浏览器的 FileSystemDirectoryHandle ----------
@@ -160,6 +160,28 @@ test('酒馆里删了消息：旧版本先留进 _old，再覆盖', async () => 
     assert.equal(manifest.kept_old[0].messages, 10);
 });
 
+/** 把几句话拼成一段聊天 */
+const talk = (...lines) => [JSON.stringify({ chat_metadata: {} }), ...lines.map(l => JSON.stringify(typeof l === 'string' ? { mes: l } : l))].join('\n');
+
+test('酒馆里删了几条、又接着聊得更长：旧版本也要留进 _old', async () => {
+    const root = await freshRoot('rewound');
+    const before = talk('一', '二', '三', '四');
+    await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: before }] });
+    const report = await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: talk('一', '二', '新三', '新四', '新五') }] });
+    assert.deepEqual(report.kept, [{ file: 'a.jsonl', lost: 2 }]);
+    const oldDir = path.join(root.p, 'characters', 'character-1', 'chats', '_old');
+    assert.equal(await fs.readFile(path.join(oldDir, (await fs.readdir(oldDir))[0]), 'utf8'), before);
+});
+
+test('数丢了几句原话：重复的话按次数算，划走的 swipe 还在就不算丢', () => {
+    const msgs = (...l) => parseJsonl(talk(...l)).slice(1);
+    assert.equal(countLost(msgs('一', '二'), msgs('一', '二', '三')), 0);
+    assert.equal(countLost(msgs('嗯', '嗯', '嗯'), msgs('嗯', '好')), 2);
+    assert.equal(countLost(msgs('一', '旧回答'), msgs('一', { mes: '新回答', swipes: ['旧回答', '新回答'] })), 0);
+    assert.equal(countLost(msgs('一', '旧回答'), msgs('一', '重新生成的')), 1);
+    assert.equal(countLost([], msgs('一')), 0);
+});
+
 test('酒馆里整段聊天没了：记忆盒子里的原样留着', async () => {
     const root = await freshRoot('gone');
     await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(3) }, { file: 'b.jsonl', raw: stChat(2) }] });
@@ -266,6 +288,18 @@ test('切段：跳过系统消息，去掉 HTML，按字数切，从上次整理
 
     assert.equal(chunkMessages(messages, 4, 100000)[0].from, 4);
     assert.deepEqual(chunkMessages(messages, 6, 100000), []);
+});
+
+test('接着整理：整理完以后删了几条、又聊回来，新的那几条不能漏', () => {
+    const at = m => `2026-11-19T10:${String(m).padStart(2, '0')}:00.000Z`;
+    const messages = [0, 1, 2, 3, 40, 41].map(m => ({ mes: `${m}`, send_date: at(m) }));
+    // 10:30 整理到第 6 条，之后删到只剩 4 条，又聊了 2 条
+    assert.equal(summaryStart(messages, { covered: 6, updated_at: at(30) }), 4);
+    assert.equal(summaryStart(messages, { covered: 6, updated_at: at(50) }), 6, '没删过，照旧');
+    assert.equal(summaryStart(messages, { covered: 9, updated_at: at(50) }), 6, '删短了');
+    assert.equal(summaryStart(messages, null), 0);
+    // 老版本 ST 的日期认不出来，就照旧按条数
+    assert.equal(summaryStart(messages.map(m => ({ ...m, send_date: '2024-7-4 @12h 34m 56s 789ms' })), { covered: 6, updated_at: at(30) }), 6);
 });
 
 test('摘要提示词：带上旧摘要和新对话', () => {

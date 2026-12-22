@@ -7,8 +7,8 @@
 //      zip 里的结构和记忆盒子文件夹一模一样，解压到 U 盘上就是一个记忆盒子。
 import {
     saveCharacter, listCharacters, loadCharacter,
-    readSummary, writeSummary, chunkMessages, buildSummaryPrompt,
-    putSummaryIntoChat, countMessages, parseJsonl, cleanReply,
+    readSummary, writeSummary, summaryStart, chunkMessages, buildSummaryPrompt,
+    putSummaryIntoChat, countMessages, countLost, parseJsonl, cleanReply,
     MemDir, zipDir, unzipToDir, findBoxRoot, findAvatarById,
 } from './lib.js';
 
@@ -292,7 +292,7 @@ async function onSave() {
     toastr.success(msg, '记忆盒子');
     if (report.kept.length) {
         const lost = report.kept.reduce((s, k) => s + k.lost, 0);
-        toastr.warning(`酒馆里有 ${report.kept.length} 段聊天变短了（少了 ${lost} 条），旧版本已经留在记忆盒子的 chats/_old 里`, '记忆盒子', { timeOut: 10000 });
+        toastr.warning(`酒馆里有 ${report.kept.length} 段聊天删了或改了以前存过的话（${lost} 条），旧版本已经留在记忆盒子的 chats/_old 里`, '记忆盒子', { timeOut: 10000 });
     }
 }
 
@@ -360,7 +360,7 @@ async function onSummarize() {
     const file = `${chatId}.jsonl`;
     const messages = c.chat;
     const prev = (await getSummary(charId, file)) ?? { text: '', covered: 0 };
-    let covered = Math.min(Number(prev.covered) || 0, messages.length);
+    let covered = summaryStart(messages, prev);
     const chunks = chunkMessages(messages, covered, CHUNK_CHARS);
 
     if (!chunks.length) {
@@ -455,14 +455,16 @@ async function wakeFrom(root, charId) {
     }
     rememberAvatar(charId, avatar); // 马上记住，后面断了再来一次，不会多导一张
 
-    // 2. 聊天：记忆盒子里的更完整才写，酒馆里的不会被改短
+    // 2. 聊天：记忆盒子里的更完整才写，酒馆里的不会被改短，也不会丢掉存档里没有的话
     await postJson('/api/chats/get', { avatar_url: avatar, file_name: '' }); // 确保聊天目录存在
     const stFiles = new Set(await listStChats(avatar));
     let written = 0;
     let skipped = 0;
     let withSummary = 0;
+    const differ = [];
     for (const { file, raw } of character.chats) {
         const base = file.replace(/\.jsonl$/, '');
+        const arr = parseJsonl(raw);
         if (stFiles.has(file)) {
             const theirs = await postJson('/api/chats/get', { avatar_url: avatar, file_name: base });
             const theirCount = Array.isArray(theirs) ? Math.max(0, theirs.length - 1) : 0;
@@ -470,8 +472,11 @@ async function wakeFrom(root, charId) {
                 skipped++;
                 continue;
             }
+            if (theirCount && countLost(theirs.slice(1), arr.slice(1))) {
+                differ.push(base);
+                continue;
+            }
         }
-        const arr = parseJsonl(raw);
         if (putSummaryIntoChat(arr, character.summaries[file]?.text)) withSummary++;
         await post('/api/chats/save', { avatar_url: avatar, file_name: base, chat: arr, force: true });
         written++;
@@ -499,6 +504,11 @@ async function wakeFrom(root, charId) {
     if (skipped) msg += `，${skipped} 段酒馆里已经是最全的`;
     if (withSummary) msg += `，${withSummary} 段带上了摘要`;
     toastr.success(msg, '记忆盒子');
+    if (differ.length) {
+        const kept = `有 ${differ.length} 段没动，因为酒馆里有存档里没有的话：${differ.join('、')}。想换成存档里的，先在酒馆里删掉这段，再唤醒一次`;
+        toastr.warning(kept, '记忆盒子', { timeOut: 10000 });
+        msg += `。${kept}`;
+    }
     if (character.missing.length) {
         const lost = `有 ${character.missing.length} 段聊天在存档里只剩名字，文件不见了，没法放回来：${character.missing.join('、')}`;
         toastr.warning(lost, '记忆盒子', { timeOut: 10000 });

@@ -14,7 +14,7 @@
 |---|---|---|
 | 什么时候用 | 电脑上的 Chrome / Edge，ST 是 `https://` 或 `localhost` 打开的 | 其他情况：`http://192.168.x.x` 局域网地址、Firefox、iPhone、手机浏览器 |
 | 存档 | 点**存档**，直接写进文件夹（可以是记忆盒子 U 盘） | 点**下载存档文件**，得到一个 `.memory-box.zip`，自己放到 U 盘或网盘 |
-| 唤醒 | 下拉框选 TA，点**唤醒** | 点**从文件唤醒**，选那个 `.memory-box.zip` |
+| 唤醒 | 下拉框选 TA，点**唤醒**（重开浏览器后，第一次点是重新要读写权限） | 点**从文件唤醒**，选那个 `.memory-box.zip` |
 | 摘要存在哪 | 记忆盒子文件夹里 | 浏览器里，下载存档文件时一起打进包 |
 
 存档文件就是把记忆盒子文件夹整个打成 zip，里面的结构一模一样：解压到 U 盘上就是一个记忆盒子，用系统自带的解压工具也能打开看。
@@ -58,9 +58,9 @@
 ## 规矩
 
 - 聊天原件一个字节不改，内容没变就不重写
-- 酒馆里删了消息、聊天变短了：记忆盒子先把旧版本留进 `chats/_old/`，再存新的
+- 酒馆里删了、改了以前存过的话：记忆盒子先把旧版本留进 `chats/_old/`，再存新的
 - 酒馆里整段聊天删掉了：记忆盒子里的原样留着，永远不删
-- 唤醒时只在记忆盒子里的聊天**更完整**时才写回去，不会把酒馆里的聊天改短
+- 唤醒时只在记忆盒子里的聊天**更完整**时才写回去，不会把酒馆里的聊天改短；酒馆里有存档里没有的话，也不会盖掉
 - 摘要是从原话算出来的，永远不覆盖原话。倒回 ST 时放在 ST 自带摘要扩展认的位置（倒数第二条消息的 `extra.memory`）；聊天里已经有 ST 自己的摘要就不动它
 - 记忆盒子给每个 TA 发一个固定的 ID，写在角色卡的 `data.extensions.memory_box.character_id` 里。因为 ST 自己没有稳定的角色 ID
 
@@ -75,7 +75,7 @@ memory-box.json                               这是一个记忆盒子
 characters/<character_id>/character.json      这个 TA 的清单：名字、每段聊天几条、指纹、上次在聊哪段
 characters/<character_id>/card.png            角色卡（ST 导出的 PNG）
 characters/<character_id>/chats/*.jsonl       聊天原件
-characters/<character_id>/chats/_old/         酒馆里聊天变短时留下的旧版本
+characters/<character_id>/chats/_old/         酒馆里删了、改了以前存过的话时，留下的旧版本
 characters/<character_id>/summary/*.json      摘要，以及整理到了第几条
 ```
 
@@ -83,5 +83,5 @@ characters/<character_id>/summary/*.json      摘要，以及整理到了第几�
 
 - `lib.js`：记忆盒子容器的逻辑，不碰 ST，只碰文件夹
 - `index.js`：ST 里的面板和按钮，也就是"插头"
-- 本地测试：`npm test`（用真文件夹模拟记忆盒子，跑存档、读取、摘要放置的逻辑；ST 那一侧要装进 ST 里实测）
-- ST 接口对照的是官方源码 release 分支 v1.19.0
+- 本地测试：`npm test`（用真文件夹模拟记忆盒子，跑存档、读取、摘要放置的逻辑；ST 那一侧的实测脚本在 `e2e/`）
+- ST 接口对照的是官方源码 release 分支 v1.19.0，在 1.19.1 上实测过
