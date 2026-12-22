@@ -1,7 +1,8 @@
 // 用例：每一条都在全新的 ST 里走一遍，验收看服务端真正落盘的文件。
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { MemDir, zipDir, unzipToDir, listCharacters, loadCharacter } from '../lib.js';
+import zlib from 'node:zlib';
+import { MemDir, zipDir, unzipToDir, listCharacters, loadCharacter, crc32 } from '../lib.js';
 import { SUMMARY_MARK } from './fake-model.mjs';
 
 // ---------- 看服务端的文件 ----------
@@ -46,6 +47,48 @@ function compareChats(t, before, after, { summaryIn = [] } = {}) {
     }
 }
 
+// ---------- 卡 ----------
+
+/** 编一张小图：上半截一种颜色，下半截另一种。 */
+function makePng(w = 60, h = 90) {
+    const chunk = (type, data) => {
+        const body = Buffer.concat([Buffer.from(type), data]);
+        const out = Buffer.alloc(8 + body.length);
+        out.writeUInt32BE(data.length, 0);
+        body.copy(out, 4);
+        out.writeUInt32BE(crc32(body), 4 + body.length);
+        return out;
+    };
+    const head = Buffer.alloc(13);
+    head.writeUInt32BE(w, 0);
+    head.writeUInt32BE(h, 4);
+    head.set([8, 2, 0, 0, 0], 8);
+    const rows = Buffer.concat(Array.from({ length: h }, (_, y) => Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3, Buffer.from(y < h / 2 ? [200, 220, 255] : [40, 60, 120]))])));
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** 从 PNG 里读出角色卡内容。 */
+function readCard(png) {
+    const found = {};
+    for (let p = 8; p < png.length;) {
+        const len = png.readUInt32BE(p);
+        if (png.toString('latin1', p + 4, p + 8) === 'tEXt') {
+            const data = png.subarray(p + 8, p + 8 + len);
+            const zero = data.indexOf(0);
+            found[data.toString('latin1', 0, zero).toLowerCase()] = data.toString('latin1', zero + 1);
+        }
+        p += 12 + len;
+    }
+    return JSON.parse(Buffer.from(found.ccv3 ?? found.chara, 'base64').toString('utf8'));
+}
+
+/** 两张卡有哪些字段不一样。 */
+function diffCard(a, b, at = '') {
+    if (JSON.stringify(a) === JSON.stringify(b)) return [];
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return [`${at}：${JSON.stringify(a)?.slice(0, 80)} → ${JSON.stringify(b)?.slice(0, 80)}`];
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap(k => diffCard(a[k], b[k], at ? `${at}.${k}` : k));
+}
+
 async function openZip(file) {
     const root = await unzipToDir(await fs.readFile(file));
     const [first] = await listCharacters(root);
@@ -68,7 +111,7 @@ add('主路线：聊天→下载→整理摘要→再下载→删角色→从文
     t.check('页面处在非安全环境', !env.secure && !env.subtle && env.picker === 'undefined', JSON.stringify(env));
     t.check('面板说清楚为什么只能用存档文件', (await ui.message()).includes('不是 https'));
 
-    const avatar = await ui.createCharacter({ name: MAIN_NAME, first: '你来啦。*合上书* "外面下雪了吗？"' });
+    const avatar = await ui.createCharacter({ name: MAIN_NAME, first: '你来啦。*合上书* "外面下雪了吗？"', png: makePng() });
     await ui.send('还没有，不过天气预报说晚上会下。');
     await ui.send('那我们说好，下雪那天在图书馆门口见 ❄️');
     await ui.newChat();
@@ -95,6 +138,15 @@ add('主路线：聊天→下载→整理摘要→再下载→删角色→从文
     t.check('第二次下载带上了摘要', zip.character.summaries[file]?.text === sum.shown);
     t.check('存档没有改动服务端的聊天', JSON.stringify(before) === JSON.stringify(live));
 
+    const cardFile = path.join(st.charactersDir, avatar);
+    const cardBefore = readCard(await fs.readFile(cardFile));
+    const pixels = f => ui.page.evaluate(async b64 => {
+        const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+        const cv = new OffscreenCanvas(img.width, img.height);
+        cv.getContext('2d').drawImage(img, 0, 0);
+        return `${img.width}x${img.height} ${cv.getContext('2d').getImageData(0, 0, img.width, img.height).data.reduce((h, x) => (h * 31 + x) >>> 0, 7)}`;
+    }, f.toString('base64'));
+    const pixelsBefore = await pixels(await fs.readFile(cardFile));
     await ui.deleteCurrentCharacter();
     t.check('角色和聊天都删干净了', !await fs.stat(path.join(st.charactersDir, avatar)).catch(() => null) && !Object.keys(await chatsOnDisk(st, avatar)).length);
 
@@ -102,6 +154,10 @@ add('主路线：聊天→下载→整理摘要→再下载→删角色→从文
     t.check('唤醒成功', wake.toasts.some(x => x.kind === 'success'), wake.msg);
     const now = await ui.now();
     t.check('卡回来了', now.name === MAIN_NAME && !!await fs.stat(path.join(st.charactersDir, now.avatar)).catch(() => null), now.avatar);
+    const cardAfterRaw = await fs.readFile(path.join(st.charactersDir, now.avatar));
+    const cardDiff = diffCard(cardBefore, readCard(cardAfterRaw));
+    t.check('卡的内容一样（ST 导入时自己重写的创建时间不算）', cardDiff.every(d => d.startsWith('create_date')), cardDiff.join('；') || '一字不差');
+    t.check('卡面图片每个像素都一样', await pixels(cardAfterRaw) === pixelsBefore, pixelsBefore);
     t.check('打开的是上次聊的那段', now.chat === opened.chat, now.chat);
     t.check('屏幕上逐条消息一样', JSON.stringify(now.texts) === JSON.stringify(opened.texts), `${now.messages} 条`);
     t.check('ST 自带"总结"扩展里看得到摘要', await ui.stSummary() === sum.shown);
@@ -631,6 +687,52 @@ add('会"思考"的模型：草稿不能混进摘要', async t => {
     t.check('摘要里没有思考过程', s.shown?.startsWith(SUMMARY_MARK) && !s.shown.includes('草稿'), s.shown);
 });
 
+add('不规范的卡：缺字段也能存、能唤醒', async t => {
+    const st = await t.st();
+    const ui = await t.tavern(st, { model: await t.model() });
+    // 只有名字、简介和开场白的 v2 卡。插件要往卡里写 ID，得确认缺字段时也写得进去
+    const avatar = await ui.importCard('缺字段.json', JSON.stringify({
+        spec: 'chara_card_v2', spec_version: '2.0', data: { name: '阿缺', first_mes: '我少了点东西。', description: '编的。', extensions: {} },
+    }));
+    await ui.openCharacter(avatar);
+    // 不能点"新聊天"：那会让 ST 重存一遍卡，顺手把字段补全，就试不到了
+    const one = (await ui.now()).chat;
+    await ui.send('你好。');
+    const before = await chatsOnDisk(st, avatar);
+    const z1 = await openZip((await ui.download(t.dir)).file);
+    // 刷新以后再存一次：还是同一个 TA
+    await ui.close();
+    const ui2 = await t.tavern(st, { model: await t.model() });
+    await ui2.openCharacter(avatar);
+    const { file } = await ui2.download(t.dir);
+    const z2 = await openZip(file);
+    t.check('准备好了：卡确实缺字段', !('mes_example' in readCard(Buffer.from(await z1.character.card.arrayBuffer()))));
+    t.check('刷新后再存档，还是同一个 ID', z1.characters[0].character_id === z2.characters[0].character_id);
+    await ui2.deleteCurrentCharacter();
+    const wake = await ui2.wakeFile(file);
+    t.check('唤醒成功', wake.toasts.some(x => x.kind === 'success'), wake.msg);
+    const now = await ui2.now();
+    t.check('打开的是上次聊的那段', now.chat === one, String(now.chat));
+    const cards = (await fs.readdir(st.charactersDir)).filter(f => f.startsWith('阿缺'));
+    compareChats(t, before, await chatsOnDisk(st, cards[0] ?? 'x.png'));
+    await ui2.wakeFile(file);
+    t.check('再唤醒一次，没有多出一张卡', (await fs.readdir(st.charactersDir)).filter(f => f.startsWith('阿缺')).length === 1);
+});
+
+add('从 GitHub 安装：扩展面板 → 安装扩展程序', async t => {
+    const st = await t.st({ plugin: false });
+    const ui = await t.tavern(st, { plugin: false });
+    // 默认装 README 里写的地址和默认分支；INSTALL_BRANCH 可以换成别的分支
+    await ui.installExtension('https://github.com/kiming010/hunqi-st', process.env.INSTALL_BRANCH);
+    await ui.page.locator('#memory_box_download, #hunqi_download').waitFor({ state: 'attached', timeout: 60_000 });
+    const [dir] = await fs.readdir(path.join(st.user, 'extensions'));
+    const manifest = JSON.parse(await fs.readFile(path.join(st.user, 'extensions', dir, 'manifest.json'), 'utf8'));
+    t.note(`装在 extensions/${dir}，版本 ${manifest.version}`);
+    await ui.page.reload();
+    await ui.page.locator('.inline-drawer-header', { hasText: manifest.display_name }).waitFor({ state: 'attached', timeout: 60_000 });
+    t.check('刷新以后面板还在', true, manifest.display_name);
+});
+
 // ==================== 文件夹路线：真的系统窗口、真的磁盘文件夹 ====================
 
 add('文件夹路线：选文件夹→存档→整理→删角色→唤醒', async t => {
@@ -745,5 +847,73 @@ add('文件夹路线：重开浏览器后不给权限', async t => {
     t.check('整理出来的摘要没有白费', !!shown, `${await ui.message()}（调用了模型 ${model.state.summaries} 次）`);
     const zip = await openZip((await ui.download(t.dir)).file);
     t.check('下载存档文件时带上了它', shown && Object.values(zip.character.summaries)[0]?.text === shown);
+});
+cases.at(-1).needsScreen = true;
+
+add('文件夹路线：特殊名字写进真的磁盘', async t => {
+    const st = await t.st();
+    const screen = await t.screen();
+    const box = path.join(t.dir, 'usb');
+    await fs.mkdir(box);
+    const ui = await t.tavern(st, { url: st.localUrl, model: await t.model(), screen });
+    const avatar = await ui.createCharacter({ name: '小雪🌸 雪·の·娘 100% #1', first: '名字很怪吧。' });
+    await ui.send('不怪。');
+    const renamed = await ui.renameChat(await ui.ctx(c => c.getCurrentChatId()), '第①段 🌙【雪夜】 #2 100% & \'引号\' ~终~');
+    const before = await chatsOnDisk(st, avatar);
+    await ui.press('memory_box_connect', { during: () => screen.chooseFolder(box) });
+    const save = await ui.press('memory_box_save');
+    t.check('存档成功', save.toasts.some(x => x.kind === 'success'), save.msg);
+    const [id] = await fs.readdir(path.join(box, 'characters'));
+    t.check('磁盘上的文件名和内容都对', await fs.readFile(path.join(box, 'characters', id, 'chats', `${renamed}.jsonl`), 'utf8').catch(e => e.message) === before[`${renamed}.jsonl`], renamed);
+    await ui.deleteCurrentCharacter();
+    await ui.press('memory_box_wake');
+    await ui.idle();
+    const now = await ui.now();
+    t.check('打开的是那一段', now.chat === renamed);
+    compareChats(t, before, now.avatar ? await chatsOnDisk(st, now.avatar) : {});
+});
+cases.at(-1).needsScreen = true;
+
+add('取舍：现在的规矩下会丢原话的三种情况（只记录，不算错）', async t => {
+    const st = await t.st();
+    const screen = await t.screen();
+    const box = path.join(t.dir, 'usb');
+    await fs.mkdir(box);
+    const model = await t.model();
+    const ui = await t.tavern(st, { url: st.localUrl, model, screen });
+    const avatar = await ui.createCharacter({ name: MAIN_NAME, first: '开场白' });
+    for (let i = 1; i <= 3; i++) await ui.send(`旧话 ${i}。`);
+    await ui.press('memory_box_connect', { during: () => screen.chooseFolder(box) });
+    await ui.press('memory_box_save');
+    const [id] = await fs.readdir(path.join(box, 'characters'));
+    const dir = path.join(box, 'characters', id);
+    const [file] = await fs.readdir(path.join(dir, 'chats'));
+
+    // 一、删掉几条，又聊得更长，再存
+    await ui.deleteMessagesFrom(3); // 剩开场白和"旧话 1"那一对
+    for (let i = 1; i <= 3; i++) await ui.send(`新话 ${i}。`);
+    await ui.press('memory_box_save');
+    const all = (await Promise.all((await fs.readdir(dir, { recursive: true })).filter(f => f.endsWith('.jsonl')).map(f => fs.readFile(path.join(dir, f), 'utf8')))).join('\n');
+    t.note(`一、删了 4 条又聊了 6 条再存：被删的"旧话 2"在记忆盒子里${all.includes('旧话 2。') ? '还在' : '没了（聊天没变短，不算"变短"，没进 _old）'}`);
+
+    // 二、整理过以后删几条，再聊回同样多
+    await ui.summarize();
+    await ui.deleteMessagesFrom(5);
+    for (let i = 1; i <= 2; i++) await ui.send(`后来的话 ${i}。`);
+    const n = model.state.requests.length;
+    const again = await ui.summarize();
+    const asked = model.state.requests.slice(n).map(r => r.text).join();
+    t.note(`二、整理过、删 4 条、又聊 4 条，再整理：新的 4 条${asked.includes('后来的话 1') ? '整理进去了' : '没整理进去'}（${again.toasts.map(x => x.msg).join('；')}）`);
+
+    // 三、存完以后删掉几条、又说了新的，总数比存档少，这时唤醒
+    await ui.press('memory_box_save');
+    await ui.deleteMessagesFrom(3);
+    await ui.send('存档里没有的话。');
+    await ui.press('memory_box_wake');
+    await ui.idle();
+    const now = await chatsOnDisk(st, avatar);
+    const backups = await fs.readdir(path.join(st.user, 'backups'));
+    const inBackup = (await Promise.all(backups.filter(f => f.startsWith('chat_')).map(f => fs.readFile(path.join(st.user, 'backups', f), 'utf8')))).some(x => x.includes('存档里没有的话。'));
+    t.note(`三、酒馆里较短、但有存档里没有的话，唤醒后：那句话在酒馆里${now[file].includes('存档里没有的话。') ? '还在' : '没了'}，在 ST 自己的 backups 文件夹里${inBackup ? '有' : '没有'}`);
 });
 cases.at(-1).needsScreen = true;

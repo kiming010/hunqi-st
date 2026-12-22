@@ -169,6 +169,31 @@ test('酒馆里整段聊天没了：记忆盒子里的原样留着', async () =>
     assert.deepEqual(character.chats.map(c => c.file).sort(), ['a.jsonl', 'b.jsonl']);
 });
 
+test('存到一半断了（U 盘被拔、写不进去）：再存一次就全了，旧版本也不丢', async () => {
+    const root = await freshRoot('broken');
+    const long = stChat(8);
+    await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: long }, { file: 'b.jsonl', raw: stChat(2) }] });
+
+    // a 变短、b 变长；写 b 的时候断掉
+    const next = [{ file: 'a.jsonl', raw: stChat(5) }, { file: 'b.jsonl', raw: stChat(4) }];
+    const write = NodeFile.prototype.createWritable;
+    NodeFile.prototype.createWritable = function () {
+        if (this.name === 'b.jsonl') throw new DOMException('写不进去', 'NotFoundError');
+        return write.call(this);
+    };
+    try {
+        await assert.rejects(saveCharacter(root, { ...CHAR, chats: next }));
+    } finally {
+        NodeFile.prototype.createWritable = write;
+    }
+    await saveCharacter(root, { ...CHAR, chats: next });
+    const character = await loadCharacter(root, 'character-1');
+    assert.deepEqual(Object.fromEntries(character.chats.map(c => [c.file, c.raw])), Object.fromEntries(next.map(c => [c.file, c.raw])));
+    const oldDir = path.join(root.p, 'characters', 'character-1', 'chats', '_old');
+    const kept = await fs.readdir(oldDir);
+    assert.equal(await fs.readFile(path.join(oldDir, kept[0]), 'utf8'), long);
+});
+
 // ---------- 读出来 ----------
 
 test('列出记忆盒子里的 TA，再整个读出来', async () => {

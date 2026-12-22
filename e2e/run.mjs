@@ -61,7 +61,7 @@ async function runCase(c, index) {
             return s;
         },
         /** 一个全新的浏览器（没有任何缓存），打开 ST。 */
-        async tavern(st, { url = st.lanUrl, model, screen, profile } = {}) {
+        async tavern(st, { url = st.lanUrl, model, screen, profile, plugin } = {}) {
             const opts = { viewport: { width: 1400, height: 1000 }, acceptDownloads: true };
             // 文件夹路线：有界面的浏览器，用户资料留在 profile 里，关掉再开还认得
             const context = screen
@@ -74,7 +74,7 @@ async function runCase(c, index) {
             pages.push(page);
             const tavern = new Tavern(page, st);
             tavern.close = close;
-            await tavern.open(url);
+            await tavern.open(url, { plugin });
             if (model) await tavern.connect(model.url);
             return tavern;
         },

@@ -28,10 +28,10 @@ export class Tavern {
     }
 
     /** 打开 ST，等插件面板出来，过掉第一次使用的起名窗口。 */
-    async open(url, { userName = '旅人' } = {}) {
+    async open(url, { userName = '旅人', plugin = true } = {}) {
         const { page } = this;
         await page.goto(url);
-        await page.waitForFunction(() => globalThis.SillyTavern?.getContext && document.querySelector('#memory_box_download'), null, { timeout: 60_000 });
+        await page.waitForFunction(want => globalThis.SillyTavern?.getContext && document.querySelector(want ? '#memory_box_download' : '#third_party_extension_button'), plugin, { timeout: 60_000 });
         await page.waitForFunction(() => !document.querySelector('#preloader') || getComputedStyle(document.querySelector('#preloader')).display === 'none');
         const onboarding = page.locator('dialog[open] .onboarding');
         if (userName && await onboarding.waitFor({ timeout: 3000 }).then(() => true, () => false)) {
@@ -95,18 +95,20 @@ export class Tavern {
         await page.locator('#rm_button_characters').click();
         await page.locator('#rm_button_create').click();
         await page.locator('#character_name_pole').fill(name);
+        await page.locator('#description_textarea').fill(description);
+        await page.locator('#firstmessage_textarea').fill(first);
         if (png) {
             await page.locator('#add_avatar_button').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: png });
             const crop = page.locator('dialog[open] .popup-button-ok');
             if (await crop.waitFor({ timeout: 3000 }).then(() => true, () => false)) await crop.click();
         }
-        await page.locator('#description_textarea').fill(description);
-        await page.locator('#firstmessage_textarea').fill(first);
         await page.locator('#create_button_label').click();
         await page.waitForFunction(n => SillyTavern.getContext().characters.length > n, before.length);
         await this.idle();
         const avatar = await this.ctx((c, old) => c.characters.map(x => x.avatar).find(a => !old.includes(a)), before);
         await this.openCharacter(avatar);
+        const got = await this.ctx(c => c.chat[0]?.mes);
+        if (got !== first) throw new Error(`开场白没填进去：${got}`);
         return avatar;
     }
 
@@ -265,6 +267,29 @@ export class Tavern {
         await page.waitForFunction(() => !document.body.dataset.generating);
         await page.waitForTimeout(300);
         await page.waitForLoadState('networkidle').catch(() => {});
+    }
+
+    /** 导入一张卡（角色列表上的"导入"按钮）。返回 avatar。 */
+    async importCard(name, content) {
+        const { page } = this;
+        const before = await this.ctx(c => c.characters.map(x => x.avatar));
+        await this.drawer('rightNavHolder');
+        await page.locator('#rm_button_characters').click();
+        await page.locator('#character_import_file').setInputFiles({ name, mimeType: 'application/json', buffer: Buffer.from(content) });
+        await page.waitForFunction(n => SillyTavern.getContext().characters.length > n, before.length);
+        await this.idle();
+        return await this.ctx((c, old) => c.characters.map(x => x.avatar).find(a => !old.includes(a)), before);
+    }
+
+    /** 扩展面板 → 安装扩展程序。 */
+    async installExtension(url, branch) {
+        const { page } = this;
+        await this.drawer('extensions-settings-button');
+        await page.locator('#third_party_extension_button').click();
+        await page.locator('dialog[open] textarea.popup-input').fill(url);
+        if (branch) await page.locator('dialog[open] #extension_branch_name').fill(branch);
+        await page.locator('dialog[open] .popup-button-ok').click();
+        await page.locator('dialog[open] .popup-button-ok').getByText('Yes, install it').click(); // ST 对第三方扩展的提醒
     }
 
     // ---------- 记忆盒子面板 ----------

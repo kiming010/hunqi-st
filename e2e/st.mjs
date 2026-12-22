@@ -26,19 +26,20 @@ function lanAddress() {
 }
 
 /**
- * @param {{stDir:string, workDir:string, name:string, cacheDir?:string, lazy?:boolean, pluginDir?:string}} opts
+ * @param {{stDir:string, workDir:string, name:string, cacheDir?:string, lazy?:boolean, plugin?:boolean, pluginDir?:string}} opts
  *   cacheDir：ST 编译好的前端库放在这里，下次起得快
+ *   plugin：false 就先不装插件
  *   lazy：打开 ST 的 performance.lazyLoadCharacters
  *   pluginDir：换一个版本的插件来试（比如 git worktree 里的旧版本）
  */
-export async function startSt({ stDir, workDir, name, cacheDir, lazy = false, pluginDir = REPO }) {
+export async function startSt({ stDir, workDir, name, cacheDir, lazy = false, plugin = true, pluginDir = REPO }) {
     const home = path.join(workDir, name);
     const dataRoot = path.join(home, 'data');
     const user = path.join(dataRoot, 'default-user');
     const ext = path.join(user, 'extensions', 'memory-box-st');
     await fs.rm(home, { recursive: true, force: true });
-    await fs.mkdir(ext, { recursive: true });
-    for (const f of PLUGIN_FILES) await fs.copyFile(path.join(pluginDir, f), path.join(ext, f));
+    await fs.mkdir(plugin ? ext : dataRoot, { recursive: true });
+    if (plugin) for (const f of PLUGIN_FILES) await fs.copyFile(path.join(pluginDir, f), path.join(ext, f));
 
     if (cacheDir) await fs.cp(cacheDir, path.join(dataRoot, '_webpack'), { recursive: true }).catch(() => {});
 
