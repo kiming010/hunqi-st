@@ -239,9 +239,21 @@ async function findAvatar(charId, { name, except } = {}) {
     });
 }
 
+/** TA 在 ST 里有哪些聊天文件。ST 读盘出错时照常返回 200 和 {error:true}，要报错，不能当成"没有聊天"。 */
 async function listStChats(avatar) {
+    await post('/api/chats/get', { avatar_url: avatar, file_name: '' }); // 没有聊天目录也是 {error:true}，先让 ST 建好
     const list = await postJson('/api/characters/chats', { avatar_url: avatar, simple: true });
-    return Array.isArray(list) ? list.map(x => x.file_name) : [];
+    if (!Array.isArray(list)) throw new Error('ST 读不出 TA 的聊天列表，先停下了，聊天都没动。看看 ST 的后台报了什么，再试一次');
+    return list.map(x => x.file_name);
+}
+
+/** ST 里一段聊天的原件。用导出接口：读不出来它会报错，/api/chats/get 会装成空的。 */
+async function readStChat(avatar, file) {
+    const r = await postJson('/api/chats/export', {
+        is_group: false, avatar_url: avatar, file, exportfilename: file, format: 'jsonl',
+    });
+    if (typeof r?.result !== 'string') throw new Error(`ST 读不出这段聊天：${file}`);
+    return r.result;
 }
 
 // ---------- 存档 ----------
@@ -263,10 +275,7 @@ async function collectCharacter() {
     const card = await (await post('/api/characters/export', { format: 'png', avatar_url: avatar })).blob();
     const chats = [];
     for (const file of await listStChats(avatar)) {
-        const r = await postJson('/api/chats/export', {
-            is_group: false, avatar_url: avatar, file, exportfilename: file, format: 'jsonl',
-        });
-        if (typeof r?.result === 'string') chats.push({ file, raw: r.result });
+        chats.push({ file, raw: await readStChat(avatar, file) });
     }
     return { charId, name: ch.name, avatar, activeChat: ch.chat, card, chats };
 }
@@ -456,7 +465,6 @@ async function wakeFrom(root, charId) {
     rememberAvatar(charId, avatar); // 马上记住，后面断了再来一次，不会多导一张
 
     // 2. 聊天：记忆盒子里的更完整才写，酒馆里的不会被改短，也不会丢掉存档里没有的话
-    await postJson('/api/chats/get', { avatar_url: avatar, file_name: '' }); // 确保聊天目录存在
     const stFiles = new Set(await listStChats(avatar));
     let written = 0;
     let skipped = 0;
@@ -466,13 +474,13 @@ async function wakeFrom(root, charId) {
         const base = file.replace(/\.jsonl$/, '');
         const arr = parseJsonl(raw);
         if (stFiles.has(file)) {
-            const theirs = await postJson('/api/chats/get', { avatar_url: avatar, file_name: base });
-            const theirCount = Array.isArray(theirs) ? Math.max(0, theirs.length - 1) : 0;
+            const theirs = await readStChat(avatar, file);
+            const theirCount = countMessages(theirs);
             if (theirCount >= countMessages(raw)) {
                 skipped++;
                 continue;
             }
-            if (theirCount && countLost(theirs.slice(1), arr.slice(1))) {
+            if (theirCount && countLost(parseJsonl(theirs).slice(1), arr.slice(1))) {
                 differ.push(base);
                 continue;
             }

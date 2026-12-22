@@ -623,6 +623,34 @@ add('存到一半断网、唤醒到一半断网，再来一次', async t => {
     compareChats(t, before, await chatsOnDisk(st, (await ui.now()).avatar));
 });
 
+add('ST 自己读不出聊天时：报错，不能当成"没有聊天"', async t => {
+    const st = await t.st();
+    const ui = await t.tavern(st, { model: await t.model() });
+    const avatar = await ui.createCharacter({ name: MAIN_NAME, first: '开场白' });
+    await ui.send('存档里有的。');
+    const { file } = await ui.download(t.dir);
+    await ui.send('存完又说的。');
+    const longer = await chatsOnDisk(st, avatar);
+    // ST 读聊天列表出错时不报 500，而是照常返回 {error:true}
+    for (const [url, answer] of [
+        ['**/api/characters/chats', { json: { error: true } }],
+        ['**/api/chats/export', { status: 500, json: { message: '读不出来' } }],
+    ]) {
+        await ui.page.route(url, r => r.fulfill(answer));
+        const wake = await ui.wakeFile(file);
+        await ui.page.unroute(url);
+        t.check(`${url.slice(3)} 出错时唤醒：报错`, wake.toasts.some(x => x.kind === 'error'), wake.msg);
+        const now = await chatsOnDisk(st, avatar);
+        t.check('酒馆里更长的聊天没被改短', Object.keys(longer).every(f => now[f] === longer[f]));
+    }
+    await ui.page.route('**/api/characters/chats', r => r.fulfill({ json: { error: true } }));
+    let got = false;
+    ui.page.once('download', () => { got = true; });
+    const save = await ui.press('memory_box_download');
+    await ui.page.unroute('**/api/characters/chats');
+    t.check('存档时出错：报错，不给一个空存档', !got && save.toasts.some(x => x.kind === 'error'), save.msg);
+});
+
 add('换一家新酒馆：接着聊、接着整理，再搬一次家', async t => {
     const [a, b, c] = await Promise.all([t.st({ name: 'st-甲' }), t.st({ name: 'st-乙' }), t.st({ name: 'st-丙' })]);
     const model = await t.model();
