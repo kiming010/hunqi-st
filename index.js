@@ -471,8 +471,13 @@ async function wakeFrom(root, charId) {
     let msg = `TA 醒了：放回 ${written} 段聊天`;
     if (skipped) msg += `，${skipped} 段酒馆里已经是最全的`;
     if (withSummary) msg += `，${withSummary} 段带上了摘要`;
-    say(msg);
     toastr.success(msg, '记忆盒子');
+    if (character.missing.length) {
+        const lost = `有 ${character.missing.length} 段聊天在存档里只剩名字，文件不见了，没法放回来：${character.missing.join('、')}`;
+        toastr.warning(lost, '记忆盒子', { timeOut: 10000 });
+        msg += `。${lost}`;
+    }
+    say(msg);
 }
 
 async function onWake() {

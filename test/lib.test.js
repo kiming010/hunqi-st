@@ -308,6 +308,68 @@ test('存档文件：zip 被改坏了要报错，不能悄悄读出错的东西'
     await assert.rejects(unzipToDir(new Uint8Array([1, 2, 3])), /不是一个 zip/);
 });
 
+test('存档文件：各种坏法都说"坏了"，不冒出英文报错', async () => {
+    const mem = new MemDir('');
+    await saveCharacter(mem, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(50) }] });
+    const good = new Uint8Array(await (await zipDir(mem)).arrayBuffer());
+    const end = good.length - 22;
+
+    await assert.rejects(unzipToDir(good.subarray(300)), /坏了/, '少了开头一截');
+    const offset = good.slice();
+    new DataView(offset.buffer).setUint32(end + 16, 0xfffffff0, true);
+    await assert.rejects(unzipToDir(offset), /坏了/, '目录位置指到文件外面');
+    // 压缩过的内容坏在中间
+    const at = Buffer.from(good).indexOf('a.jsonl') + 7;
+    const flip = good.slice();
+    for (let i = at + 20; i < at + 60; i++) flip[i] ^= 0xff;
+    await assert.rejects(unzipToDir(flip), /坏了/, '内容坏了');
+    await assert.rejects(unzipToDir(good.subarray(0, good.length >> 1)), /没下载完/, '下载到一半');
+});
+
+test('存档文件：中文 Windows 重新打包的 zip，文件名编码变了，也要认得', async () => {
+    const mem = new MemDir('');
+    const files = { '小雪.jsonl': stChat(3), '阿哲.jsonl': stChat(5), '花鸟.jsonl': stChat(7) };
+    await saveCharacter(mem, { ...CHAR, chats: Object.entries(files).map(([file, raw]) => ({ file, raw })) });
+    await writeSummary(mem, 'character-1', '阿哲.jsonl', { chat_file: '阿哲.jsonl', text: '阿哲的摘要', covered: 5 });
+
+    // Windows 用 GBK 存文件名，不带 UTF-8 标记。"小雪"的 GBK 字节碰巧也是合法的 UTF-8，光猜编码会猜错
+    const gbk = { ABCD: ['小雪', [0xd0, 0xa1, 0xd1, 0xa9]], EFGH: ['阿哲', [0xb0, 0xa2, 0xd5, 0xdc]], IJKL: ['花鸟', [0xbb, 0xa8, 0xc4, 0xf1]] };
+    const charDir = await (await mem.getDirectoryHandle('characters')).getDirectoryHandle('character-1');
+    for (const [dirName, ext] of [['chats', '.jsonl'], ['summary', '.json']]) {
+        const dir = await charDir.getDirectoryHandle(dirName);
+        for (const [placeholder, [name]] of Object.entries(gbk)) {
+            if (!dir.files.has(name + ext)) continue;
+            dir.files.set(placeholder + ext, dir.files.get(name + ext));
+            dir.files.delete(name + ext);
+        }
+    }
+    const bytes = Buffer.from(await (await zipDir(mem)).arrayBuffer());
+    for (const [placeholder, [, code]] of Object.entries(gbk)) {
+        for (let i = bytes.indexOf(`${placeholder}.json`); i >= 0; i = bytes.indexOf(`${placeholder}.json`, i + 1)) bytes.set(code, i);
+    }
+    for (let i = 0; i < bytes.length - 4; i++) {
+        if (bytes.readUInt32LE(i) === 0x04034b50) bytes.writeUInt16LE(0, i + 6);
+        if (bytes.readUInt32LE(i) === 0x02014b50) bytes.writeUInt16LE(0, i + 8);
+    }
+
+    const character = await loadCharacter(await unzipToDir(bytes), 'character-1');
+    assert.deepEqual(character.missing, []);
+    assert.deepEqual(Object.fromEntries(character.chats.map(c => [c.file, c.raw])), files);
+    assert.equal(character.summaries['阿哲.jsonl']?.text, '阿哲的摘要');
+});
+
+test('读出来：清单里有、文件却不见了的聊天，要说出来', async () => {
+    const root = await freshRoot('missing');
+    await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(3) }, { file: 'b.jsonl', raw: stChat(2) }] });
+    await fs.rm(path.join(root.p, 'characters', 'character-1', 'chats', 'b.jsonl'));
+    const character = await loadCharacter(root, 'character-1');
+    assert.deepEqual(character.chats.map(c => c.file), ['a.jsonl']);
+    assert.deepEqual(character.missing, ['b.jsonl']);
+    // 整个 chats 文件夹都没了
+    await fs.rm(path.join(root.p, 'characters', 'character-1', 'chats'), { recursive: true });
+    assert.deepEqual((await loadCharacter(root, 'character-1')).missing, ['a.jsonl', 'b.jsonl']);
+});
+
 test('存档文件：用户自己打包时多包了一层文件夹，也能找到记忆盒子', async () => {
     const outer = new MemDir('');
     const inner = await outer.getDirectoryHandle('我的记忆盒子', { create: true });

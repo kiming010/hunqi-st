@@ -1,7 +1,7 @@
 // 用例：每一条都在全新的 ST 里走一遍，验收看服务端真正落盘的文件。
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { unzipToDir, listCharacters, loadCharacter } from '../lib.js';
+import { MemDir, zipDir, unzipToDir, listCharacters, loadCharacter } from '../lib.js';
 import { SUMMARY_MARK } from './fake-model.mjs';
 
 // ---------- 看服务端的文件 ----------
@@ -415,6 +415,40 @@ add('坏掉的 zip：说人话，不留半个角色', async t => {
     t.check('没有留下半个角色', !(await ui.ctx(c => c.characters.some(x => x.name === '小雪'))) && !await fs.stat(path.join(st.charactersDir, '小雪.png')).catch(() => null));
     const ok = await ui.wakeFile(file);
     t.check('报错以后，好的存档还能唤醒', ok.toasts.some(x => x.kind === 'success'), ok.msg);
+});
+
+add('几个 TA 打在一个 zip 里：挑一个唤醒，文件不全要说', async t => {
+    const st = await t.st();
+    const ui = await t.tavern(st, { model: await t.model() });
+    const box = new MemDir('');
+    const before = {};
+    for (const name of ['小雪', '阿哲']) {
+        const avatar = await ui.createCharacter({ name, first: `我是${name}。` });
+        await ui.send('你好。');
+        before[name] = await chatsOnDisk(st, avatar);
+        // 把两个存档并成一个，像一个装着好几个人的记忆盒子
+        const one = await unzipToDir(await fs.readFile((await ui.download(t.dir)).file));
+        const from = await one.getDirectoryHandle('characters');
+        for (const [id, dir] of from.dirs) (await box.getDirectoryHandle('characters', { create: true })).dirs.set(id, dir);
+        await ui.deleteCurrentCharacter();
+    }
+    const f = path.join(t.dir, '两个人.zip');
+    await fs.writeFile(f, Buffer.from(await (await zipDir(box)).arrayBuffer()));
+    const names = (await listCharacters(box)).map(c => c.name); // 面板里也是这个顺序
+    const pick = names.indexOf('小雪') + 1;
+    const wake = await ui.wakeFile(f, { choose: pick });
+    const now = await ui.now();
+    t.check('醒来的是挑的那个', now.name === '小雪', wake.msg);
+    compareChats(t, before['小雪'], await chatsOnDisk(st, now.avatar));
+    t.check('没挑的那个没进来', !(await ui.ctx(c => c.characters.some(x => x.name === '阿哲'))));
+
+    // 阿哲的聊天文件丢了：要说出来，不能只说"醒了"
+    for (const dir of (await box.getDirectoryHandle('characters')).dirs.values()) {
+        if (JSON.parse(await (await (await dir.getFileHandle('character.json')).getFile()).text()).name === '阿哲') (await dir.getDirectoryHandle('chats')).files.clear();
+    }
+    await fs.writeFile(f, Buffer.from(await (await zipDir(box)).arrayBuffer()));
+    const broken = await ui.wakeFile(f, { choose: names.indexOf('阿哲') + 1 });
+    t.check('聊天文件丢了要说', broken.toasts.some(x => x.kind === 'warning' && x.msg.includes('没法放回来')), broken.msg);
 });
 
 add('用 Windows 重新打包的 zip：中文文件名不能认错', async t => {

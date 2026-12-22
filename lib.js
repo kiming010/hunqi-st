@@ -230,6 +230,27 @@ export async function listCharacters(root) {
     return out.sort((a, b) => String(b.saved_at).localeCompare(String(a.saved_at)));
 }
 
+// 重新打包、换系统时，中文文件名可能变乱。名字对不上，就按清单里记的指纹认聊天，按里面写的聊天名认摘要。
+
+/** 清单里没有的聊天文件：{ 指纹 → 原文 } */
+async function strayChats(chatsDir, known) {
+    const out = new Map();
+    for await (const [name, h] of chatsDir.entries()) {
+        if (h.kind !== 'file' || Object.hasOwn(known, name)) continue;
+        const raw = await readText(chatsDir, name);
+        out.set(await sha256(raw), raw);
+    }
+    return out;
+}
+
+async function findSummary(summaryDir, chatFile) {
+    for await (const [name, h] of summaryDir.entries()) {
+        const s = h.kind === 'file' ? await readJson(summaryDir, name) : null;
+        if (s?.chat_file === chatFile) return s;
+    }
+    return null;
+}
+
 /** 把一个 TA 整个读出来：清单、卡、全部聊天原件、摘要。 */
 export async function loadCharacter(root, charId) {
     const charsDir = await getDir(root, CHARS_DIR);
@@ -242,14 +263,21 @@ export async function loadCharacter(root, charId) {
     const summaryDir = await getDir(dir, 'summary');
 
     const chats = [];
+    const missing = []; // 清单里有、文件却读不到的
     const summaries = {};
+    let strays = null;
     for (const file of Object.keys(manifest.chats ?? {})) {
-        const raw = chatsDir && await readText(chatsDir, file);
+        let raw = chatsDir && await readText(chatsDir, file);
+        if (chatsDir && raw === null && manifest.chats[file].sha256) {
+            strays ??= await strayChats(chatsDir, manifest.chats);
+            raw = strays.get(manifest.chats[file].sha256) ?? null;
+        }
         if (raw !== null && raw !== undefined) chats.push({ file, raw });
-        const s = summaryDir && await readJson(summaryDir, summaryName(file));
+        else missing.push(file);
+        const s = summaryDir && (await readJson(summaryDir, summaryName(file)) ?? await findSummary(summaryDir, file));
         if (s) summaries[file] = s;
     }
-    return { manifest, card, chats, summaries };
+    return { manifest, card, chats, missing, summaries };
 }
 
 // ---------- 认人 ----------
@@ -515,23 +543,46 @@ export async function zipDir(dir) {
     return new Blob([...body, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
 }
 
+/**
+ * zip 里的文件名。没有 UTF-8 标记的，编码就说不准了（中文 Windows 自带的打包用 GBK）：
+ * 不猜，一个字节对一个字符地留着，名字虽乱但不会撞在一起，loadCharacter 会按内容认出来。
+ */
+function zipName(bytes, isUtf8) {
+    if (isUtf8) return new TextDecoder().decode(bytes);
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+        return new TextDecoder('windows-1252').decode(bytes);
+    }
+}
+
 /** 把 zip 解到内存里的文件夹。每个文件都核对校验码，坏了就报错，不悄悄放进去。 */
 export async function unzipToDir(input) {
+    try {
+        return await readZip(input);
+    } catch (e) {
+        // 读到了文件外面：目录里写的位置和大小是错的
+        if (e instanceof RangeError) throw new Error('zip 文件坏了（内容不全）。换一份存档试试', { cause: e });
+        throw e;
+    }
+}
+
+async function readZip(input) {
     const buf = new Uint8Array(input instanceof Blob ? await input.arrayBuffer() : input);
     const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     let eocd = -1;
     for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) {
         if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
-    if (eocd < 0) throw new Error('这不是一个 zip 文件');
+    if (eocd < 0) throw new Error('这不是一个 zip 文件，或者没下载完');
 
     const count = v.getUint16(eocd + 10, true);
     let p = v.getUint32(eocd + 16, true);
     const root = new MemDir('');
-    const dec = new TextDecoder();
 
     for (let i = 0; i < count; i++) {
         if (v.getUint32(p, true) !== 0x02014b50) throw new Error('zip 文件坏了（目录读不出来）');
+        const isUtf8 = (v.getUint16(p + 8, true) & 0x0800) !== 0;
         const method = v.getUint16(p + 10, true);
         const crc = v.getUint32(p + 16, true);
         const size = v.getUint32(p + 20, true);
@@ -539,7 +590,7 @@ export async function unzipToDir(input) {
         const extraLen = v.getUint16(p + 30, true);
         const commentLen = v.getUint16(p + 32, true);
         const localAt = v.getUint32(p + 42, true);
-        const name = dec.decode(buf.subarray(p + 46, p + 46 + nameLen));
+        const name = zipName(buf.subarray(p + 46, p + 46 + nameLen), isUtf8);
         p += 46 + nameLen + extraLen + commentLen;
         if (name.endsWith('/')) continue;
 
@@ -550,7 +601,7 @@ export async function unzipToDir(input) {
         const raw = buf.subarray(start, start + size);
         let data;
         if (method === 0) data = raw;
-        else if (method === 8) data = await inflateRaw(raw);
+        else if (method === 8) data = await inflateRaw(raw).catch(e => { throw new Error(`zip 里的文件坏了：${name}`, { cause: e }); });
         else throw new Error(`不认识的压缩方式（${method}）：${name}`);
         if (crc32(data) !== crc) throw new Error(`zip 里的文件坏了：${name}`);
 
