@@ -126,16 +126,17 @@ async function pickFolder() {
     }
 }
 
-/** 拿到记忆盒子文件夹：先用记住的，没权限就问一次，再不行就让用户选。 */
+/** 拿到记忆盒子文件夹：先用记住的（没权限就问一次），没有记住的就让用户选。拿不到返回 null。 */
 async function ensureFolder() {
-    if (rootDir && await hasPermission(rootDir, true)) return rootDir;
-    const saved = await idbGet(STORE_HANDLES, 'root');
-    if (saved && await hasPermission(saved, true)) {
-        rootDir = saved;
-        await refreshCharacters();
+    rootDir ??= await idbGet(STORE_HANDLES, 'root');
+    if (!rootDir) return await pickFolder();
+    if (await hasPermission(rootDir, false)) return rootDir;
+    if (await hasPermission(rootDir, true)) {
+        await refreshCharacters(); // 刚拿到权限，这时才读得到里面有谁
         return rootDir;
     }
-    return await pickFolder();
+    toastr.warning('没有读写记忆盒子文件夹的权限。想用文件夹，就再点一次，或者点"选择记忆盒子文件夹"重新选', '记忆盒子', { timeOut: 10000 });
+    return null;
 }
 
 /** 已经连着、而且不用再问权限的记忆盒子文件夹；没有就是 null。 */
@@ -149,17 +150,32 @@ async function connectedFolder() {
 
 // ---------- 摘要存在哪：有文件夹存文件夹，没有存浏览器 ----------
 
+/** 两份摘要里挑新的。 */
+const newer = (a, b) => (!b || (a && String(a.updated_at ?? '') >= String(b.updated_at ?? ''))) ? a : b;
+
 async function getSummary(charId, file) {
-    if (folderSupported()) {
-        const root = await ensureFolder();
-        if (root) return await readSummary(root, charId, file);
-    }
-    return await idbGet(STORE_SUMMARIES, `${charId}\n${file}`);
+    const root = folderSupported() ? await ensureFolder() : null;
+    const inFolder = root && await readSummary(root, charId, file);
+    return newer(inFolder, await idbGet(STORE_SUMMARIES, `${charId}\n${file}`));
 }
 
+/** 返回存在了哪里，给用户看。 */
 async function putSummary(charId, file, data) {
-    if (folderSupported() && rootDir) return await writeSummary(rootDir, charId, file, data);
+    const root = await connectedFolder(); // 没给权限的文件夹不算，不然整理完才发现写不进去
+    if (root) {
+        await writeSummary(root, charId, file, data);
+        return '记忆盒子';
+    }
     await idbSet(STORE_SUMMARIES, `${charId}\n${file}`, data);
+    return '浏览器里（下载存档文件时会一起带上）';
+}
+
+/** 从存档里唤醒时，把摘要也记进这个浏览器：再存档时还带得上，再整理时接着往下，不用从头来。 */
+async function keepSummaries(charId, summaries) {
+    const have = await idbSummaries(charId);
+    for (const [file, s] of Object.entries(summaries)) {
+        if (newer(have[file], s) === s) await idbSet(STORE_SUMMARIES, `${charId}\n${file}`, s);
+    }
 }
 
 // ---------- ST 接口 ----------
@@ -313,7 +329,7 @@ async function onDownload() {
     const summaries = await idbSummaries(character.charId);
     const folder = await connectedFolder();
     for (const { file } of character.chats) {
-        const s = (folder && await readSummary(folder, character.charId, file)) || summaries[file];
+        const s = newer(folder && await readSummary(folder, character.charId, file), summaries[file]);
         if (s) await writeSummary(mem, character.charId, file, s);
     }
 
@@ -362,6 +378,7 @@ async function onSummarize() {
     }
 
     let text = prev.text ?? '';
+    let where = '';
     for (let i = 0; i < chunks.length; i++) {
         say(`正在整理摘要 ${i + 1}/${chunks.length}…`);
         const { systemPrompt, prompt } = buildSummaryPrompt(text, chunks[i].text, ch.name, c.name1);
@@ -382,7 +399,7 @@ async function onSummarize() {
         text = out;
         covered = chunks[i].to;
         // 每段整理完就存一次，中途断了也不白做
-        await putSummary(charId, file, {
+        where = await putSummary(charId, file, {
             chat_file: file,
             text,
             covered,
@@ -391,7 +408,6 @@ async function onSummarize() {
         });
     }
 
-    const where = folderSupported() && rootDir ? '记忆盒子' : '浏览器里（下载存档文件时会一起带上）';
     say(`摘要已存进${where}，整理到第 ${covered} 条`);
     if (text) await showSummary(ch.name, text);
 }
@@ -461,6 +477,8 @@ async function wakeFrom(root, charId) {
         written++;
     }
 
+    await keepSummaries(charId, character.summaries).catch(e => console.warn('[记忆盒子] 摘要没能记进浏览器', e));
+
     // 3. 打开 TA 上次在聊的那一段
     const active = character.manifest.active_chat;
     if (active && character.chats.some(x => x.file === `${active}.jsonl`)) {
@@ -491,9 +509,10 @@ async function wakeFrom(root, charId) {
 
 async function onWake() {
     const charId = String($('#memory_box_select').val() || '');
-    if (!charId) return toastr.warning('先连接记忆盒子，再选一个 TA', '记忆盒子');
+    if (!charId && !rootDir) return toastr.warning('先连接记忆盒子，再选一个 TA', '记忆盒子');
     const root = await ensureFolder();
     if (!root) return;
+    if (!charId) return toastr.info('记忆盒子连上了。选好 TA，再点一次"唤醒"', '记忆盒子');
     await wakeFrom(root, charId);
 }
 
@@ -533,7 +552,12 @@ async function refreshCharacters() {
     $('#memory_box_status').text(`记忆盒子：${rootDir.name}`);
     let characters = [];
     try {
-        if (await hasPermission(rootDir, false)) characters = await listCharacters(rootDir);
+        if (!await hasPermission(rootDir, false)) {
+            // 重开浏览器以后，要点一下按钮，浏览器才肯问权限
+            select.append($('<option>').val('').text('（点"唤醒"，允许读写后就能看到）'));
+            return;
+        }
+        characters = await listCharacters(rootDir);
     } catch (e) {
         console.warn('[记忆盒子] 读不出记忆盒子里的 TA', e);
     }

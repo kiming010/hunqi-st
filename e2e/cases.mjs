@@ -730,12 +730,16 @@ add('文件夹路线：重开浏览器后不给权限', async t => {
     // 点"整理摘要"，权限点"不允许"，选文件夹点取消：摘要应该改存浏览器，不能白整理
     await ui.panel();
     await ui.page.locator('#memory_box_summarize').click();
-    let asked = await screen.answerAgain(false) ? 1 : 0;
-    if (!await screen.pickerOpen()) { await screen.answer(false); asked++; }
-    t.check('点了"不允许"，不再接着问第二遍', asked === 1, `问了 ${asked} 次`);
-    if (await screen.pickerOpen()) await screen.cancelFolder();
     const popup = ui.page.locator('dialog[open] .memory-box-summary');
-    const shown = await popup.waitFor({ timeout: 8000 }).then(() => popup.textContent(), () => null);
+    const appears = ms => popup.waitFor({ timeout: ms }).then(() => true, () => false);
+    let asked = await screen.answerAgain(false) ? 1 : 0;
+    // v0.3 会用另一种样子的提示再问一遍，然后弹选文件夹的窗口
+    if (!await appears(4000)) {
+        if (!await screen.pickerOpen()) { await screen.answer(false); asked++; }
+        if (await screen.pickerOpen()) await screen.cancelFolder();
+    }
+    t.check('点了"不允许"，不再接着问第二遍', asked === 1, `问了 ${asked} 次`);
+    const shown = await appears(5000) ? await popup.textContent() : null;
     if (shown) await ui.page.locator('dialog[open] .popup-button-ok').click();
     await ui.boxIdle();
     t.check('整理出来的摘要没有白费', !!shown, `${await ui.message()}（调用了模型 ${model.state.summaries} 次）`);
