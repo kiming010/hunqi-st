@@ -606,6 +606,7 @@ add('存到一半断网、唤醒到一半断网，再来一次', async t => {
     const bad = await ui.press('memory_box_download');
     await ui.page.unroute('**/api/chats/export');
     t.check('存到一半断网：报错，不给半个存档', !downloaded && bad.toasts.some(x => x.kind === 'error'), bad.msg);
+    t.check('报错是中文的，说清楚是连不上', bad.msg.includes('连不上酒馆'), bad.msg);
     const { file } = await ui.download(t.dir);
     t.check('再点一次就好了', (await openZip(file)).character.chats.length === 3);
     await ui.deleteCurrentCharacter();
@@ -615,7 +616,7 @@ add('存到一半断网、唤醒到一半断网，再来一次', async t => {
     await ui.page.route('**/api/chats/save', r => ++hits === 2 ? r.abort() : r.continue());
     const half = await ui.wakeFile(file);
     await ui.page.unroute('**/api/chats/save');
-    t.check('唤醒到一半断网：报错', half.toasts.some(x => x.kind === 'error'), half.msg);
+    t.check('唤醒到一半断网：报错', half.toasts.some(x => x.kind === 'error') && half.msg.includes('连不上酒馆'), half.msg);
     const again = await ui.wakeFile(file);
     t.check('再唤醒一次就好了', again.toasts.some(x => x.kind === 'success'), again.msg);
     const cards = (await fs.readdir(st.charactersDir)).filter(f => f.startsWith('小雪'));

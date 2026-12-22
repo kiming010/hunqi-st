@@ -180,8 +180,17 @@ async function keepSummaries(charId, summaries) {
 
 // ---------- ST 接口 ----------
 
+/** 断网、ST 停了时，浏览器给的是英文的 Failed to fetch，换成看得懂的。 */
+async function request(url, init) {
+    try {
+        return await fetch(url, init);
+    } catch (e) {
+        throw new Error('连不上酒馆（断网了，或者 ST 停了）。连上以后再点一次就行', { cause: e });
+    }
+}
+
 async function post(url, body) {
-    const res = await fetch(url, {
+    const res = await request(url, {
         method: 'POST',
         headers: ctx().getRequestHeaders(),
         body: JSON.stringify(body),
@@ -453,7 +462,7 @@ async function wakeFrom(root, charId) {
         fd.append('avatar', new File([character.card], 'card.png', { type: 'image/png' }));
         fd.append('file_type', 'png');
         fd.append('user_name', c.name1);
-        const res = await fetch('/api/characters/import', {
+        const res = await request('/api/characters/import', {
             method: 'POST',
             headers: c.getRequestHeaders({ omitContentType: true }),
             body: fd,
