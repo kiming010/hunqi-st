@@ -1,15 +1,15 @@
-// 本地测试：用电脑上的真文件夹模拟魂器，跑一遍存档、摘要、读出来的逻辑。
-// 运行：cd hunqi-st && npm test
-// 想留下测试生成的魂器文件夹看看：HUNQI_TEST_DIR=/某个目录 npm test
+// 本地测试：用电脑上的真文件夹模拟记忆盒子，跑一遍存档、摘要、读出来的逻辑。
+// 运行：cd memory-box-st && npm test
+// 想留下测试生成的记忆盒子文件夹看看：MEMORY_BOX_TEST_DIR=/某个目录 npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-    countMessages, parseJsonl, saveSoul, listSouls, loadSoul,
+    countMessages, parseJsonl, saveCharacter, listCharacters, loadCharacter,
     readSummary, writeSummary, chunkMessages, buildSummaryPrompt, putSummaryIntoChat, cleanText,
-    MemDir, zipDir, unzipToDir, crc32, findSoulRoot,
+    MemDir, zipDir, unzipToDir, crc32, findBoxRoot,
 } from '../lib.js';
 
 // ---------- 用 Node 的文件系统模拟浏览器的 FileSystemDirectoryHandle ----------
@@ -68,9 +68,9 @@ class NodeDir {
 }
 
 async function freshRoot(label) {
-    const base = process.env.HUNQI_TEST_DIR || os.tmpdir();
+    const base = process.env.MEMORY_BOX_TEST_DIR || os.tmpdir();
     await fs.mkdir(base, { recursive: true });
-    const dir = await fs.mkdtemp(path.join(base, `hunqi-${label}-`));
+    const dir = await fs.mkdtemp(path.join(base, `memory-box-${label}-`));
     return new NodeDir(dir);
 }
 
@@ -93,7 +93,7 @@ function stChat(n, { integrity = 'abc' } = {}) {
 }
 
 const CARD = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])], { type: 'image/png' });
-const SOUL = { soulId: 'soul-1', name: '小雪', avatar: '小雪.png', activeChat: '小雪 - 第一段' };
+const CHAR = { charId: 'character-1', name: '小雪', avatar: '小雪.png', activeChat: '小雪 - 第一段' };
 
 // ---------- 聊天原件 ----------
 
@@ -112,86 +112,86 @@ test('解析 JSONL：坏行跳过', () => {
 test('第一次存档：卡、聊天原件、清单都在，原件一个字节不改', async () => {
     const root = await freshRoot('first');
     const raw = stChat(4);
-    const report = await saveSoul(root, { ...SOUL, card: CARD, chats: [{ file: '小雪 - 第一段.jsonl', raw }] });
+    const report = await saveCharacter(root, { ...CHAR, card: CARD, chats: [{ file: '小雪 - 第一段.jsonl', raw }] });
 
     assert.equal(report.written, 1);
     assert.equal(report.messages, 4);
-    const dir = path.join(root.p, 'souls', 'soul-1');
+    const dir = path.join(root.p, 'characters', 'character-1');
     assert.equal(await fs.readFile(path.join(dir, 'chats', '小雪 - 第一段.jsonl'), 'utf8'), raw);
     assert.equal((await fs.readFile(path.join(dir, 'card.png'))).length, 7);
-    const manifest = JSON.parse(await fs.readFile(path.join(dir, 'soul.json'), 'utf8'));
+    const manifest = JSON.parse(await fs.readFile(path.join(dir, 'character.json'), 'utf8'));
     assert.equal(manifest.name, '小雪');
     assert.equal(manifest.active_chat, '小雪 - 第一段');
     assert.equal(manifest.chats['小雪 - 第一段.jsonl'].messages, 4);
-    assert.ok(await fs.stat(path.join(root.p, 'hunqi.json')));
+    assert.ok(await fs.stat(path.join(root.p, 'memory-box.json')));
 });
 
 test('内容没变：不重写', async () => {
     const root = await freshRoot('same');
     const chats = [{ file: 'a.jsonl', raw: stChat(3) }];
-    await saveSoul(root, { ...SOUL, chats });
-    const report = await saveSoul(root, { ...SOUL, chats });
+    await saveCharacter(root, { ...CHAR, chats });
+    const report = await saveCharacter(root, { ...CHAR, chats });
     assert.equal(report.unchanged, 1);
     assert.equal(report.written, 0);
 });
 
 test('聊天变长：直接覆盖，不留旧版', async () => {
     const root = await freshRoot('longer');
-    await saveSoul(root, { ...SOUL, chats: [{ file: 'a.jsonl', raw: stChat(3) }] });
-    const report = await saveSoul(root, { ...SOUL, chats: [{ file: 'a.jsonl', raw: stChat(6) }] });
+    await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(3) }] });
+    const report = await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(6) }] });
     assert.equal(report.written, 1);
     assert.equal(report.kept.length, 0);
-    await assert.rejects(fs.stat(path.join(root.p, 'souls', 'soul-1', 'chats', '_old')));
+    await assert.rejects(fs.stat(path.join(root.p, 'characters', 'character-1', 'chats', '_old')));
 });
 
 test('酒馆里删了消息：旧版本先留进 _old，再覆盖', async () => {
     const root = await freshRoot('shorter');
     const longRaw = stChat(10);
-    await saveSoul(root, { ...SOUL, chats: [{ file: 'a.jsonl', raw: longRaw }] });
-    const report = await saveSoul(root, { ...SOUL, chats: [{ file: 'a.jsonl', raw: stChat(7) }] });
+    await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: longRaw }] });
+    const report = await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(7) }] });
 
     assert.deepEqual(report.kept, [{ file: 'a.jsonl', lost: 3 }]);
-    const oldDir = path.join(root.p, 'souls', 'soul-1', 'chats', '_old');
+    const oldDir = path.join(root.p, 'characters', 'character-1', 'chats', '_old');
     const kept = await fs.readdir(oldDir);
     assert.equal(kept.length, 1);
     assert.equal(await fs.readFile(path.join(oldDir, kept[0]), 'utf8'), longRaw);
-    const manifest = JSON.parse(await fs.readFile(path.join(root.p, 'souls', 'soul-1', 'soul.json'), 'utf8'));
+    const manifest = JSON.parse(await fs.readFile(path.join(root.p, 'characters', 'character-1', 'character.json'), 'utf8'));
     assert.equal(manifest.kept_old.length, 1);
     assert.equal(manifest.kept_old[0].messages, 10);
 });
 
-test('酒馆里整段聊天没了：魂器里的原样留着', async () => {
+test('酒馆里整段聊天没了：记忆盒子里的原样留着', async () => {
     const root = await freshRoot('gone');
-    await saveSoul(root, { ...SOUL, chats: [{ file: 'a.jsonl', raw: stChat(3) }, { file: 'b.jsonl', raw: stChat(2) }] });
-    const report = await saveSoul(root, { ...SOUL, chats: [{ file: 'a.jsonl', raw: stChat(3) }] });
-    assert.deepEqual(report.onlyInSoul, ['b.jsonl']);
-    const soul = await loadSoul(root, 'soul-1');
-    assert.deepEqual(soul.chats.map(c => c.file).sort(), ['a.jsonl', 'b.jsonl']);
+    await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(3) }, { file: 'b.jsonl', raw: stChat(2) }] });
+    const report = await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(3) }] });
+    assert.deepEqual(report.onlyInBox, ['b.jsonl']);
+    const character = await loadCharacter(root, 'character-1');
+    assert.deepEqual(character.chats.map(c => c.file).sort(), ['a.jsonl', 'b.jsonl']);
 });
 
 // ---------- 读出来 ----------
 
-test('列出魂器里的 TA，再整个读出来', async () => {
+test('列出记忆盒子里的 TA，再整个读出来', async () => {
     const root = await freshRoot('load');
     const raw = stChat(4);
-    await saveSoul(root, { ...SOUL, card: CARD, chats: [{ file: 'a.jsonl', raw }] });
-    await saveSoul(root, { soulId: 'soul-2', name: '阿哲', avatar: '阿哲.png', chats: [{ file: 'x.jsonl', raw: stChat(2) }] });
-    await writeSummary(root, 'soul-1', 'a.jsonl', { text: '我们认识了。', covered: 4 });
+    await saveCharacter(root, { ...CHAR, card: CARD, chats: [{ file: 'a.jsonl', raw }] });
+    await saveCharacter(root, { charId: 'character-2', name: '阿哲', avatar: '阿哲.png', chats: [{ file: 'x.jsonl', raw: stChat(2) }] });
+    await writeSummary(root, 'character-1', 'a.jsonl', { text: '我们认识了。', covered: 4 });
 
-    const souls = await listSouls(root);
-    assert.equal(souls.length, 2);
-    assert.deepEqual(souls.map(s => s.name).sort(), ['小雪', '阿哲']);
+    const characters = await listCharacters(root);
+    assert.equal(characters.length, 2);
+    assert.deepEqual(characters.map(s => s.name).sort(), ['小雪', '阿哲']);
 
-    const soul = await loadSoul(root, 'soul-1');
-    assert.equal(soul.manifest.name, '小雪');
-    assert.equal(soul.chats[0].raw, raw);
-    assert.equal((await soul.card.arrayBuffer()).byteLength, 7);
-    assert.equal(soul.summaries['a.jsonl'].text, '我们认识了。');
+    const character = await loadCharacter(root, 'character-1');
+    assert.equal(character.manifest.name, '小雪');
+    assert.equal(character.chats[0].raw, raw);
+    assert.equal((await character.card.arrayBuffer()).byteLength, 7);
+    assert.equal(character.summaries['a.jsonl'].text, '我们认识了。');
 });
 
 test('空文件夹：没有 TA，不报错', async () => {
     const root = await freshRoot('empty');
-    assert.deepEqual(await listSouls(root), []);
+    assert.deepEqual(await listCharacters(root), []);
     assert.equal(await readSummary(root, 'nobody', 'a.jsonl'), null);
 });
 
@@ -252,27 +252,27 @@ test('crc32：和标准值一致', () => {
     assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
 });
 
-test('存档文件：内存魂器 → zip → 解回来，聊天原件、卡、摘要都一字不差', async () => {
+test('存档文件：内存记忆盒子 → zip → 解回来，聊天原件、卡、摘要都一字不差', async () => {
     const mem = new MemDir('');
     const raw = stChat(300);
-    await saveSoul(mem, { ...SOUL, card: CARD, chats: [{ file: '小雪 - 第一段.jsonl', raw }] });
-    await writeSummary(mem, 'soul-1', '小雪 - 第一段.jsonl', { text: '我们认识了。', covered: 300 });
+    await saveCharacter(mem, { ...CHAR, card: CARD, chats: [{ file: '小雪 - 第一段.jsonl', raw }] });
+    await writeSummary(mem, 'character-1', '小雪 - 第一段.jsonl', { text: '我们认识了。', covered: 300 });
 
     const zip = await zipDir(mem);
     assert.ok(zip.size < Buffer.byteLength(raw), '文字应该被压缩');
 
     const back = await unzipToDir(zip);
-    const soul = await loadSoul(back, 'soul-1');
-    assert.equal(soul.chats[0].file, '小雪 - 第一段.jsonl');
-    assert.equal(soul.chats[0].raw, raw);
-    assert.deepEqual(new Uint8Array(await soul.card.arrayBuffer()), new Uint8Array(await CARD.arrayBuffer()));
-    assert.equal(soul.summaries['小雪 - 第一段.jsonl'].text, '我们认识了。');
-    assert.equal(soul.manifest.active_chat, '小雪 - 第一段');
+    const character = await loadCharacter(back, 'character-1');
+    assert.equal(character.chats[0].file, '小雪 - 第一段.jsonl');
+    assert.equal(character.chats[0].raw, raw);
+    assert.deepEqual(new Uint8Array(await character.card.arrayBuffer()), new Uint8Array(await CARD.arrayBuffer()));
+    assert.equal(character.summaries['小雪 - 第一段.jsonl'].text, '我们认识了。');
+    assert.equal(character.manifest.active_chat, '小雪 - 第一段');
 });
 
 test('存档文件：zip 被改坏了要报错，不能悄悄读出错的东西', async () => {
     const mem = new MemDir('');
-    await saveSoul(mem, { ...SOUL, chats: [{ file: 'a.jsonl', raw: 'x'.repeat(10) }] });
+    await saveCharacter(mem, { ...CHAR, chats: [{ file: 'a.jsonl', raw: 'x'.repeat(10) }] });
     const bytes = new Uint8Array(await (await zipDir(mem)).arrayBuffer());
     const i = bytes.indexOf('x'.charCodeAt(0));
     bytes[i] = 'y'.charCodeAt(0);
@@ -280,20 +280,20 @@ test('存档文件：zip 被改坏了要报错，不能悄悄读出错的东西'
     await assert.rejects(unzipToDir(new Uint8Array([1, 2, 3])), /不是一个 zip/);
 });
 
-test('存档文件：用户自己打包时多包了一层文件夹，也能找到魂器', async () => {
+test('存档文件：用户自己打包时多包了一层文件夹，也能找到记忆盒子', async () => {
     const outer = new MemDir('');
-    const inner = await outer.getDirectoryHandle('我的魂器', { create: true });
-    await saveSoul(inner, { ...SOUL, chats: [{ file: 'a.jsonl', raw: stChat(2) }] });
+    const inner = await outer.getDirectoryHandle('我的记忆盒子', { create: true });
+    await saveCharacter(inner, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(2) }] });
     const back = await unzipToDir(await zipDir(outer));
-    const root = await findSoulRoot(back);
-    assert.equal((await listSouls(root)).length, 1);
+    const root = await findBoxRoot(back);
+    assert.equal((await listCharacters(root)).length, 1);
 });
 
 test('存档文件：真文件夹也能直接打包', async () => {
     const root = await freshRoot('zip');
-    await saveSoul(root, { ...SOUL, chats: [{ file: 'a.jsonl', raw: stChat(5) }] });
+    await saveCharacter(root, { ...CHAR, chats: [{ file: 'a.jsonl', raw: stChat(5) }] });
     const back = await unzipToDir(await zipDir(root));
-    assert.equal((await loadSoul(back, 'soul-1')).chats[0].raw, stChat(5));
+    assert.equal((await loadCharacter(back, 'character-1')).chats[0].raw, stChat(5));
 });
 
 // ---------- http 页面没有 crypto.subtle ----------

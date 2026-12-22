@@ -1,16 +1,16 @@
-// 魂器容器的纯逻辑。不碰 ST，只碰"文件夹"。
-// 文件夹 = 模拟的魂器。以后换成硬件：U 盘模式本身就是文件夹；串口模式只要换掉这一层的读写。
+// 记忆盒子容器的纯逻辑。不碰 ST，只碰"文件夹"。
+// 文件夹 = 模拟的记忆盒子。以后换成硬件：U 盘模式本身就是文件夹；串口模式只要换掉这一层的读写。
 //
-// 魂器文件夹长这样：
-//   hunqi.json                         这是一个魂器
-//   souls/<soul_id>/soul.json          这个 TA 的清单
-//   souls/<soul_id>/card.png           角色卡原件（ST 导出的 PNG）
-//   souls/<soul_id>/chats/*.jsonl      聊天原件，一个字节不改
-//   souls/<soul_id>/chats/_old/        酒馆里聊天变短时，留下的旧版本
-//   souls/<soul_id>/summary/*.json     摘要（从原话算出来的，可以重算，永远不覆盖原话）
+// 记忆盒子文件夹长这样：
+//   memory-box.json                         这是一个记忆盒子
+//   characters/<character_id>/character.json          这个 TA 的清单
+//   characters/<character_id>/card.png           角色卡原件（ST 导出的 PNG）
+//   characters/<character_id>/chats/*.jsonl      聊天原件，一个字节不改
+//   characters/<character_id>/chats/_old/        酒馆里聊天变短时，留下的旧版本
+//   characters/<character_id>/summary/*.json     摘要（从原话算出来的，可以重算，永远不覆盖原话）
 
 export const FORMAT_VERSION = 1;
-const SOULS = 'souls';
+const CHARS_DIR = 'characters';
 
 // ---------- 聊天原件 ----------
 
@@ -139,25 +139,25 @@ function summaryName(chatFile) {
 // ---------- 存档 ----------
 
 /**
- * 把一个 TA 存进魂器。
+ * 把一个 TA 存进记忆盒子。
  * 规矩：聊天原样存；内容没变就不写；酒馆里的聊天变短了（删了消息），旧版本先留进 _old 再覆盖；
- * 魂器里有、酒馆里已经没有的聊天，原样留着，永远不删。
- * @param {FileSystemDirectoryHandle} root 魂器文件夹
- * @param {{soulId:string, name:string, avatar:string, activeChat?:string, card?:Blob, chats:{file:string, raw:string}[]}} soul
+ * 记忆盒子里有、酒馆里已经没有的聊天，原样留着，永远不删。
+ * @param {FileSystemDirectoryHandle} root 记忆盒子文件夹
+ * @param {{charId:string, name:string, avatar:string, activeChat?:string, card?:Blob, chats:{file:string, raw:string}[]}} character
  */
-export async function saveSoul(root, { soulId, name, avatar, activeChat, card, chats }) {
+export async function saveCharacter(root, { charId, name, avatar, activeChat, card, chats }) {
     const now = new Date().toISOString();
-    if (await readText(root, 'hunqi.json') === null) {
-        await writeFile(root, 'hunqi.json', JSON.stringify({ format: 'hunqi-folder', format_version: FORMAT_VERSION }, null, 2));
+    if (await readText(root, 'memory-box.json') === null) {
+        await writeFile(root, 'memory-box.json', JSON.stringify({ format: 'memory-box-folder', format_version: FORMAT_VERSION }, null, 2));
     }
 
-    const soulsDir = await getDir(root, SOULS, true);
-    const dir = await getDir(soulsDir, soulId, true);
+    const charsDir = await getDir(root, CHARS_DIR, true);
+    const dir = await getDir(charsDir, charId, true);
     const chatsDir = await getDir(dir, 'chats', true);
 
-    const manifest = (await readJson(dir, 'soul.json')) ?? {
+    const manifest = (await readJson(dir, 'character.json')) ?? {
         format_version: FORMAT_VERSION,
-        soul_id: soulId,
+        character_id: charId,
         chats: {},
         kept_old: [],
     };
@@ -170,7 +170,7 @@ export async function saveSoul(root, { soulId, name, avatar, activeChat, card, c
 
     if (card) await writeFile(dir, 'card.png', card);
 
-    const report = { chats: chats.length, messages: 0, written: 0, unchanged: 0, kept: [], onlyInSoul: [] };
+    const report = { chats: chats.length, messages: 0, written: 0, unchanged: 0, kept: [], onlyInBox: [] };
 
     for (const { file, raw } of chats) {
         const count = countMessages(raw);
@@ -201,26 +201,26 @@ export async function saveSoul(root, { soulId, name, avatar, activeChat, card, c
     }
 
     const savedNow = new Set(chats.map(c => c.file));
-    report.onlyInSoul = Object.keys(manifest.chats).filter(f => !savedNow.has(f));
+    report.onlyInBox = Object.keys(manifest.chats).filter(f => !savedNow.has(f));
 
-    await writeFile(dir, 'soul.json', JSON.stringify(manifest, null, 2));
+    await writeFile(dir, 'character.json', JSON.stringify(manifest, null, 2));
     return report;
 }
 
 // ---------- 读出来 ----------
 
-/** 列出魂器里所有的 TA，最近存档的排前面。 */
-export async function listSouls(root) {
-    const soulsDir = await getDir(root, SOULS);
-    if (!soulsDir) return [];
+/** 列出记忆盒子里所有的 TA，最近存档的排前面。 */
+export async function listCharacters(root) {
+    const charsDir = await getDir(root, CHARS_DIR);
+    if (!charsDir) return [];
     const out = [];
-    for await (const [name, handle] of soulsDir.entries()) {
+    for await (const [name, handle] of charsDir.entries()) {
         if (handle.kind !== 'directory') continue;
-        const m = await readJson(handle, 'soul.json');
+        const m = await readJson(handle, 'character.json');
         if (!m) continue;
         const chats = Object.values(m.chats ?? {});
         out.push({
-            soul_id: m.soul_id ?? name,
+            character_id: m.character_id ?? name,
             name: m.name ?? name,
             saved_at: m.saved_at ?? '',
             chats: chats.length,
@@ -231,12 +231,12 @@ export async function listSouls(root) {
 }
 
 /** 把一个 TA 整个读出来：清单、卡、全部聊天原件、摘要。 */
-export async function loadSoul(root, soulId) {
-    const soulsDir = await getDir(root, SOULS);
-    const dir = soulsDir && await getDir(soulsDir, soulId);
-    if (!dir) throw new Error(`魂器里找不到这个 TA（${soulId}）`);
-    const manifest = await readJson(dir, 'soul.json');
-    if (!manifest) throw new Error('这个 TA 的清单（soul.json）读不出来');
+export async function loadCharacter(root, charId) {
+    const charsDir = await getDir(root, CHARS_DIR);
+    const dir = charsDir && await getDir(charsDir, charId);
+    if (!dir) throw new Error(`记忆盒子里找不到这个 TA（${charId}）`);
+    const manifest = await readJson(dir, 'character.json');
+    if (!manifest) throw new Error('这个 TA 的清单（character.json）读不出来');
     const card = await readFile(dir, 'card.png');
     const chatsDir = await getDir(dir, 'chats');
     const summaryDir = await getDir(dir, 'summary');
@@ -254,16 +254,16 @@ export async function loadSoul(root, soulId) {
 
 // ---------- 摘要 ----------
 
-export async function readSummary(root, soulId, chatFile) {
-    const soulsDir = await getDir(root, SOULS);
-    const dir = soulsDir && await getDir(soulsDir, soulId);
+export async function readSummary(root, charId, chatFile) {
+    const charsDir = await getDir(root, CHARS_DIR);
+    const dir = charsDir && await getDir(charsDir, charId);
     const summaryDir = dir && await getDir(dir, 'summary');
     return summaryDir ? await readJson(summaryDir, summaryName(chatFile)) : null;
 }
 
-export async function writeSummary(root, soulId, chatFile, data) {
-    const soulsDir = await getDir(root, SOULS, true);
-    const dir = await getDir(soulsDir, soulId, true);
+export async function writeSummary(root, charId, chatFile, data) {
+    const charsDir = await getDir(root, CHARS_DIR, true);
+    const dir = await getDir(charsDir, charId, true);
     const summaryDir = await getDir(dir, 'summary', true);
     await writeFile(summaryDir, summaryName(chatFile), JSON.stringify(data, null, 2));
 }
@@ -323,7 +323,7 @@ export function buildSummaryPrompt(previous, chunkText, charName, userName) {
 
 // ---------- 内存里的文件夹 ----------
 // 和浏览器的 FileSystemDirectoryHandle 用法一样。读写不了真文件夹的时候（http 页面、Firefox、iPhone），
-// 先在内存里搭一个魂器，再打包成一个 zip 下载；唤醒时把 zip 解回内存里的魂器。
+// 先在内存里搭一个记忆盒子，再打包成一个 zip 下载；唤醒时把 zip 解回内存里的记忆盒子。
 
 const notFound = name => new DOMException(`找不到 ${name}`, 'NotFoundError');
 
@@ -367,15 +367,15 @@ export class MemDir {
     }
 }
 
-/** 用户自己打包的 zip 可能多包了一层文件夹（比如"魂器/souls/..."），往下找到真正的魂器。 */
-export async function findSoulRoot(dir) {
-    if (await getDir(dir, SOULS)) return dir;
+/** 用户自己打包的 zip 可能多包了一层文件夹（比如"记忆盒子/characters/..."），往下找到真正的记忆盒子。 */
+export async function findBoxRoot(dir) {
+    if (await getDir(dir, CHARS_DIR)) return dir;
     const subdirs = [];
     for await (const [name, h] of dir.entries()) {
         if (h.kind === 'directory' && !name.startsWith('__MACOSX')) subdirs.push(h);
     }
     for (const sub of subdirs) {
-        if (await getDir(sub, SOULS)) return sub;
+        if (await getDir(sub, CHARS_DIR)) return sub;
     }
     return dir;
 }

@@ -1,10 +1,10 @@
 {
-    "display_name": "魂器（本地模拟）",
+    "display_name": "记忆盒子（本地模拟）",
     "loading_order": 100,
     "requires": [],
     "optional": [],
     "js": "index.js",
     "css": "style.css",
-    "author": "hunqi",
-    "version": "0.2.0"
+    "author": "Memory Box",
+    "version": "0.3.0"
 }

@@ -1,4 +1,4 @@
-.hunqi-panel .hunqi-row {
+.memory-box-panel .memory-box-row {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -7,25 +7,25 @@
 }
 
 /* 中文按钮在弹性布局里会被压到一个字宽，变成竖排，这里不让它缩 */
-.hunqi-panel .menu_button {
+.memory-box-panel .menu_button {
     white-space: nowrap;
     width: auto;
     flex: 0 0 auto;
     padding: 4px 12px;
 }
 
-.hunqi-panel #hunqi_soul_select {
+.memory-box-panel #memory_box_select {
     flex: 1;
     min-width: 0;
     margin: 0;
 }
 
-.hunqi-panel .hunqi-hint {
+.memory-box-panel .memory-box-hint {
     opacity: 0.8;
     font-size: 0.9em;
 }
 
-.hunqi-summary {
+.memory-box-summary {
     white-space: pre-wrap;
     text-align: left;
     line-height: 1.6;
