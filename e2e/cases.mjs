@@ -520,6 +520,7 @@ add('整理到一半：模型报错、断线、空回答，接着整理', async 
         const r = await ui.summarize();
         seen = model.state.summaries;
         t.check(`${mode}：停下来，告诉用户`, r.toasts.some(x => x.kind === 'error' || x.kind === 'warning'), `${r.msg}｜${r.toasts.map(x => `${x.kind}:${x.msg}`).join('；')}`);
+        t.check(`${mode}：说清楚停在哪、能接着整理`, r.msg.includes('会接着整理'), r.msg);
         t.check(`${mode}：按钮恢复可用`, !await ui.page.locator('.memory-box-panel .menu_button.disabled').count());
         const zip = await openZip((await ui.download(t.dir)).file);
         const s = zip.character.summaries[`${name}.jsonl`];

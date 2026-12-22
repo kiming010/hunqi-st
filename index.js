@@ -8,7 +8,7 @@
 import {
     saveCharacter, listCharacters, loadCharacter,
     readSummary, writeSummary, chunkMessages, buildSummaryPrompt,
-    putSummaryIntoChat, countMessages, parseJsonl, cleanText,
+    putSummaryIntoChat, countMessages, parseJsonl, cleanReply,
     MemDir, zipDir, unzipToDir, findBoxRoot, findAvatarById,
 } from './lib.js';
 
@@ -365,10 +365,19 @@ async function onSummarize() {
     for (let i = 0; i < chunks.length; i++) {
         say(`正在整理摘要 ${i + 1}/${chunks.length}…`);
         const { systemPrompt, prompt } = buildSummaryPrompt(text, chunks[i].text, ch.name, c.name1);
-        const out = cleanText(await c.generateRaw({ systemPrompt, prompt, responseLength: 2048 }));
+        let out = '';
+        let why = '模型没有返回内容';
+        try {
+            out = cleanReply(await c.generateRaw({ systemPrompt, prompt, responseLength: 2048 }));
+        } catch (e) {
+            console.warn('[记忆盒子] 整理摘要时模型出错', e);
+            if (e?.message !== 'No message generated') why = `模型出错了（${e?.message ?? e}）`; // 这句是 ST 说"空回答"
+        }
         if (!out) {
-            toastr.warning('模型没有返回内容，先停在这里，下次点"整理摘要"会接着整理', '记忆盒子');
-            break;
+            const msg = `${why}。先停在这里，已经整理到第 ${covered} 条，下次点"整理摘要"会接着整理`;
+            say(msg);
+            toastr.warning(msg, '记忆盒子', { timeOut: 10000 });
+            return;
         }
         text = out;
         covered = chunks[i].to;

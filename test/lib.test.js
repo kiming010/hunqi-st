@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
     countMessages, parseJsonl, saveCharacter, listCharacters, loadCharacter,
-    readSummary, writeSummary, chunkMessages, buildSummaryPrompt, putSummaryIntoChat, cleanText,
+    readSummary, writeSummary, chunkMessages, buildSummaryPrompt, putSummaryIntoChat, cleanText, cleanReply,
     MemDir, zipDir, unzipToDir, crc32, findBoxRoot, findAvatarById,
 } from '../lib.js';
 
@@ -272,6 +272,22 @@ test('倒回 ST：只有一条消息时放不下', () => {
 
 test('cleanText：去标签、压空行', () => {
     assert.equal(cleanText('<div>你好</div>\n\n\n\n再见'), '你好\n\n再见');
+});
+
+test('cleanText：颜文字和小于号不是标签，中间的话不能丢', () => {
+    assert.equal(cleanText('好开心 >_<！今天下雪了，她说"等我" >_<'), '好开心 >_<！今天下雪了，她说"等我" >_<');
+    assert.equal(cleanText('爱你 <3 今天也是 -> 明天也是'), '爱你 <3 今天也是 -> 明天也是');
+    // 真的标签照样去掉：带属性的、换行的、中文名的、注释
+    assert.equal(cleanText('<div\n class="a">好<br/></div><状态栏>开心</状态栏><!-- 藏着 -->'), '好开心');
+});
+
+test('模型的回答：去掉思考过程，只留摘要', () => {
+    assert.equal(cleanReply('<think>先想一想</think>\n正文'), '正文');
+    assert.equal(cleanReply('<thinking>\n想\n</thinking>\n\n正文'), '正文');
+    assert.equal(cleanReply('有的接口会吃掉开头的标签\n</think>\n正文'), '正文');
+    assert.equal(cleanReply('<think>想得太久，还没说正文就到字数了'), '', '只有草稿，等于没回答');
+    assert.equal(cleanReply('<p>正文</p>'), '正文');
+    assert.equal(cleanReply(''), '');
 });
 
 // ---------- 存档文件（zip） ----------

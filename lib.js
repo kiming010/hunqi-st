@@ -321,9 +321,19 @@ export async function writeSummary(root, charId, chatFile, data) {
     await writeFile(summaryDir, summaryName(chatFile), JSON.stringify(data, null, 2));
 }
 
+// 注释；英文名的标签，可以带属性；中文名的标签（<状态栏>），名字后面要马上收尾。
+// 颜文字 >_< 和 <3 不算，不然两个颜文字中间的话会被一起删掉。
+const TAGS = /<!--[\s\S]*?-->|<\/?[a-z][\w:.-]*(?:\s[^<>]*)?\/?>|<\/?[\p{L}_][\p{L}\p{N}_-]*\/?>/giu;
+
 /** 去掉 HTML 标签（前端卡、状态栏），只留文字。 */
 export function cleanText(s) {
-    return String(s ?? '').replace(/<[^>]*>/g, '').replace(/\n{3,}/g, '\n\n').trim();
+    return String(s ?? '').replace(TAGS, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** 模型的回答里只留摘要：会"思考"的模型常把草稿写在 <think> 里，一起发回来。 */
+export function cleanReply(s) {
+    const text = String(s ?? '').replace(/^[\s\S]*?<\/think(?:ing)?>/i, '');
+    return /^\s*<think(?:ing)?>/i.test(text) ? '' : cleanText(text);
 }
 
 /**
