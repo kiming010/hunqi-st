@@ -141,9 +141,14 @@ export class Tavern {
     async send(text) {
         const { page } = this;
         const n = await this.ctx(c => c.chat.length);
-        await page.locator('#send_textarea').fill(text);
+        const box = page.locator('#send_textarea');
+        for (let i = 0; i < 5; i++) { // 刚换完长聊天时，ST 可能把输入框清空一次
+            await box.fill(text);
+            await page.waitForTimeout(200);
+            if (await box.inputValue() === text) break;
+        }
         await page.locator('#send_but').click();
-        await page.waitForFunction(want => SillyTavern.getContext().chat.length === want, n + 2);
+        await page.waitForFunction(want => SillyTavern.getContext().chat.length === want, n + 2, { timeout: 40_000 });
         await this.idle();
     }
 
@@ -180,16 +185,77 @@ export class Tavern {
         await this.idle();
     }
 
-    /** 选项菜单 → 管理聊天文件 → 删掉一段（不是正开着的那段）。 */
+    /** 管理聊天文件 → 删掉一段。 */
     async deleteChat(chatName) {
+        const { page } = this;
+        await this.manageChat(chatName, async row => {
+            await row.locator('.PastChat_cross').click();
+            await page.locator('dialog[open] .popup-button-ok').click();
+            await row.waitFor({ state: 'detached' });
+        });
+        await this.closeChatList();
+    }
+
+    async closeChatList() {
+        const cross = this.page.locator('#select_chat_cross');
+        if (await cross.isVisible()) {
+            await cross.click();
+            await cross.waitFor({ state: 'hidden' });
+        }
+        await this.idle();
+    }
+
+    /** 打开"管理聊天文件"，对其中一段做点什么。 */
+    async manageChat(chatName, fn) {
         const { page } = this;
         await page.locator('#options_button').click();
         await page.locator('#option_select_chat').click();
-        const row = page.locator('#select_chat_div .select_chat_block_wrapper').filter({ has: page.locator(`.select_chat_block[file_name="${chatName}"]`) });
-        await row.locator('.PastChat_cross').click();
+        await page.locator('#select_chat_div .select_chat_block').first().waitFor();
+        const row = page.locator('#select_chat_div .select_chat_block_wrapper').filter({ has: page.getByText(chatName, { exact: true }) }).first();
+        await fn(row);
+        await this.idle();
+    }
+
+    async openChat(chatName) {
+        // 聊天名先变、内容后到，要等 ST 说"聊天换好了"
+        await this.ctx(c => { globalThis.__opened = null; c.eventSource.once(c.eventTypes.CHAT_CHANGED, id => { globalThis.__opened = id; }); });
+        await this.manageChat(chatName, async row => {
+            await row.locator('.select_chat_block_mes').click();
+            await this.page.waitForFunction(n => globalThis.__opened === n, chatName);
+        });
+    }
+
+    async renameChat(chatName, to) {
+        const { page } = this;
+        await this.manageChat(chatName, async row => {
+            await row.locator('.renameChatButton').click();
+            await page.locator('dialog[open] textarea.popup-input').fill(to);
+            await page.locator('dialog[open] .popup-button-ok').click();
+            await page.waitForFunction(o => SillyTavern.getContext().getCurrentChatId() !== o, chatName);
+        });
+        await page.waitForTimeout(800); // 改完名，ST 会把这个窗口再打开一次
+        await this.closeChatList();
+        return await this.ctx(c => c.getCurrentChatId());
+    }
+
+    /** 点"复制角色"。返回复制出来的那张的 avatar。 */
+    async duplicateCharacter() {
+        const { page } = this;
+        const before = await this.ctx(c => c.characters.map(x => x.avatar));
+        await this.drawer('rightNavHolder');
+        await page.locator('#rm_button_selected_ch').click();
+        await page.locator('#dupe_button').click();
         await page.locator('dialog[open] .popup-button-ok').click();
-        await row.waitFor({ state: 'detached' });
-        await page.locator('#select_chat_cross').click();
+        await page.waitForFunction(n => SillyTavern.getContext().characters.length > n, before.length);
+        await this.idle();
+        return await this.ctx((c, old) => c.characters.map(x => x.avatar).find(a => !old.includes(a)), before);
+    }
+
+    /** 在 ST 自带"总结"扩展的框里自己写一份摘要。 */
+    async writeStSummary(text) {
+        await this.stSummary();
+        await this.page.locator('#memory_contents').fill(text);
+        await this.page.waitForTimeout(1500); // ST 过一秒才存
         await this.idle();
     }
 
