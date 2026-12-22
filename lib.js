@@ -252,6 +252,31 @@ export async function loadCharacter(root, charId) {
     return { manifest, card, chats, summaries };
 }
 
+// ---------- 认人 ----------
+
+/**
+ * 在酒馆的角色列表里找一个 TA，返回卡的文件名。
+ * 只认卡里写的 ID，不认文件名：角色删掉以后，新来的同名角色会用上同一个文件名。
+ * @param {object[]} characters ST 的角色列表
+ * @param {string} charId
+ * @param {{avatar?:string, name?:string, except?:string, load?:(avatar:string) => Promise<object>}} hint
+ *   avatar：上次记得的文件名，先看它；except：跳过这一张；
+ *   name、load：ST 懒加载时列表里的卡不带 ID，同名的才用 load 读全了再看
+ */
+export async function findAvatarById(characters, charId, { avatar, name, except, load } = {}) {
+    const list = characters.filter(c => c && c.avatar !== except);
+    list.sort((a, b) => (b.avatar === avatar) - (a.avatar === avatar));
+    for (const c of list) {
+        let full = c;
+        if (c.shallow) {
+            if (!load || (c.avatar !== avatar && c.name !== name)) continue;
+            full = await load(c.avatar);
+        }
+        if (full?.data?.extensions?.memory_box?.character_id === charId) return c.avatar;
+    }
+    return null;
+}
+
 // ---------- 摘要 ----------
 
 export async function readSummary(root, charId, chatFile) {

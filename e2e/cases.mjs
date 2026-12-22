@@ -288,7 +288,12 @@ add('同名的另一个人：不能把聊天倒进别人那里', async t => {
     t.note(wake.msg);
     const now = await ui.now();
     t.check('原来的小雪回来了', await ui.ctx(c => c.characters[c.characterId].description) === '原来的', now.avatar);
-    t.check('新来的小雪的聊天没被动', JSON.stringify(await chatsOnDisk(st, other)) === JSON.stringify(otherBefore));
+    const otherAfter = await chatsOnDisk(st, other);
+    const [f] = Object.keys(otherBefore);
+    t.check('新来的小雪没有多出聊天', Object.keys(otherAfter).join() === f);
+    // 这段正开着，唤醒前会先让 ST 存一次；ST 会往里补自己的字段（作者注释、swipe），所以只比原话
+    const words = raw => JSON.stringify(parse(raw).slice(1).map(m => m.mes));
+    t.check('新来的小雪的原话没被动', words(otherAfter[f]) === words(otherBefore[f]));
     compareChats(t, before, await chatsOnDisk(st, now.avatar));
 });
 

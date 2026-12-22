@@ -9,7 +9,7 @@ import {
     saveCharacter, listCharacters, loadCharacter,
     readSummary, writeSummary, chunkMessages, buildSummaryPrompt,
     putSummaryIntoChat, countMessages, parseJsonl, cleanText,
-    MemDir, zipDir, unzipToDir, findBoxRoot,
+    MemDir, zipDir, unzipToDir, findBoxRoot, findAvatarById,
 } from './lib.js';
 
 const MODULE = 'memory_box';
@@ -190,7 +190,10 @@ async function ensureCharId(id) {
     if (typeof c.unshallowCharacter === 'function') await c.unshallowCharacter(id);
     const ch = c.characters[id];
     let charId = ch?.data?.extensions?.[MODULE]?.character_id;
-    if (!charId) {
+    // 在 ST 里"复制角色"会把 ID 也抄过去。原来那张还在，这张就是复制出来的，要换一个新 ID，免得两张卡存成一个人
+    const owner = charId && c.extensionSettings[MODULE]?.map?.[charId];
+    const isCopy = owner && owner !== ch.avatar && await findAvatar(charId, { except: ch.avatar }) === owner;
+    if (!charId || isCopy) {
         charId = c.uuidv4();
         await c.writeExtensionField(id, MODULE, { character_id: charId });
     }
@@ -207,11 +210,17 @@ function rememberAvatar(charId, avatar) {
 }
 
 /** 这家酒馆里是不是已经有这个 TA 了。 */
-function findAvatar(charId) {
+async function findAvatar(charId, { name, except } = {}) {
     const c = ctx();
-    const mapped = c.extensionSettings[MODULE]?.map?.[charId];
-    if (mapped && c.characters.some(x => x.avatar === mapped)) return mapped;
-    return c.characters.find(x => x?.data?.extensions?.[MODULE]?.character_id === charId)?.avatar ?? null;
+    return await findAvatarById(c.characters, charId, {
+        avatar: c.extensionSettings[MODULE]?.map?.[charId],
+        name,
+        except,
+        load: async avatar => {
+            await c.unshallowCharacter?.(c.characters.findIndex(x => x.avatar === avatar));
+            return c.characters.find(x => x.avatar === avatar);
+        },
+    });
 }
 
 async function listStChats(avatar) {
@@ -398,7 +407,12 @@ async function wakeFrom(root, charId) {
     await c.saveChat?.();
 
     // 1. 这家酒馆里有 TA 就用现成的，没有就把卡导进来
-    let avatar = findAvatar(charId);
+    let avatar = await findAvatar(charId, { name: character.manifest.name });
+    if (!avatar && c.extensionSettings[MODULE]?.map?.[charId]) {
+        // 记得有 TA，列表里却没有：也可能是上次唤醒到一半断了，卡已经导进来、列表还是旧的。重新读一遍再看
+        await c.getCharacters();
+        avatar = await findAvatar(charId, { name: character.manifest.name });
+    }
     if (!avatar) {
         if (!character.card) throw new Error('记忆盒子里没有这个 TA 的角色卡（card.png）');
         const fd = new FormData();
@@ -414,6 +428,7 @@ async function wakeFrom(root, charId) {
         if (data.error || !data.file_name) throw new Error('角色卡导入失败');
         avatar = `${data.file_name}.png`;
     }
+    rememberAvatar(charId, avatar); // 马上记住，后面断了再来一次，不会多导一张
 
     // 2. 聊天：记忆盒子里的更完整才写，酒馆里的不会被改短
     await postJson('/api/chats/get', { avatar_url: avatar, file_name: '' }); // 确保聊天目录存在
@@ -443,7 +458,6 @@ async function wakeFrom(root, charId) {
         await post('/api/characters/merge-attributes', { avatar, chat: active });
     }
 
-    rememberAvatar(charId, avatar);
     const wasOpen = currentCharacter() !== null && ctx().characters[currentCharacter()]?.avatar === avatar;
     await c.getCharacters();
     const index = ctx().characters.findIndex(x => x.avatar === avatar);

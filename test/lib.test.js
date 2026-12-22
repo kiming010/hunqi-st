@@ -9,7 +9,7 @@ import path from 'node:path';
 import {
     countMessages, parseJsonl, saveCharacter, listCharacters, loadCharacter,
     readSummary, writeSummary, chunkMessages, buildSummaryPrompt, putSummaryIntoChat, cleanText,
-    MemDir, zipDir, unzipToDir, crc32, findBoxRoot,
+    MemDir, zipDir, unzipToDir, crc32, findBoxRoot, findAvatarById,
 } from '../lib.js';
 
 // ---------- 用 Node 的文件系统模拟浏览器的 FileSystemDirectoryHandle ----------
@@ -193,6 +193,34 @@ test('空文件夹：没有 TA，不报错', async () => {
     const root = await freshRoot('empty');
     assert.deepEqual(await listCharacters(root), []);
     assert.equal(await readSummary(root, 'nobody', 'a.jsonl'), null);
+});
+
+// ---------- 认人：同名的卡 ----------
+
+const card = (avatar, name, charId) => ({ avatar, name, data: { extensions: charId ? { memory_box: { character_id: charId } } : {} } });
+
+test('认人：记得的文件名现在是另一个人，不能认错', async () => {
+    // 小雪删掉以后，新来的同名角色用上了同一个文件名
+    assert.equal(await findAvatarById([card('小雪.png', '小雪')], 'id-旧', { avatar: '小雪.png' }), null);
+    assert.equal(await findAvatarById([card('小雪.png', '小雪', 'id-乙')], 'id-甲', { avatar: '小雪.png' }), null);
+});
+
+test('认人：文件名变了，靠卡里的 ID 找到；except 用来跳过自己', async () => {
+    const list = [card('小雪.png', '小雪', 'id-乙'), card('小雪1.png', '小雪', 'id-甲'), card('小雪_1.png', '小雪', 'id-甲')];
+    assert.equal(await findAvatarById(list, 'id-甲', { avatar: '小雪.png' }), '小雪1.png');
+    assert.equal(await findAvatarById(list, 'id-甲', { avatar: '小雪_1.png' }), '小雪_1.png');
+    assert.equal(await findAvatarById(list, 'id-甲', { avatar: '小雪1.png', except: '小雪1.png' }), '小雪_1.png');
+    assert.equal(await findAvatarById(list, 'id-丙'), null);
+});
+
+test('认人：ST 懒加载时卡是"浅"的，把可能是 TA 的读全了再看', async () => {
+    const full = { '小雪.png': card('小雪.png', '小雪', 'id-乙'), '小雪1.png': card('小雪1.png', '小雪', 'id-甲'), '阿哲.png': card('阿哲.png', '阿哲', 'id-哲') };
+    const list = Object.values(full).map(c => ({ avatar: c.avatar, name: c.name, shallow: true, data: { extensions: {} } }));
+    const loaded = [];
+    const load = async avatar => { loaded.push(avatar); return full[avatar]; };
+    assert.equal(await findAvatarById(list, 'id-甲', { name: '小雪', load }), '小雪1.png');
+    assert.ok(!loaded.includes('阿哲.png'), '名字对不上的不用读');
+    assert.equal(await findAvatarById(list, 'id-哲', { avatar: '阿哲.png', name: '小雪', load }), '阿哲.png');
 });
 
 // ---------- 摘要 ----------
