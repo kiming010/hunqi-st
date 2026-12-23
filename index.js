@@ -451,8 +451,8 @@ async function wakeFrom(root, charId) {
 
     // 1. 这家酒馆里有 TA 就用现成的，没有就把卡导进来
     let avatar = await findAvatar(charId, { name: character.manifest.name });
-    if (!avatar && c.extensionSettings[MODULE]?.map?.[charId]) {
-        // 记得有 TA，列表里却没有：也可能是上次唤醒到一半断了，卡已经导进来、列表还是旧的。重新读一遍再看
+    if (!avatar) {
+        // 网页里的列表可能是旧的：上次唤醒到一半断了，或者在手机、另一个网页里加过 TA。导入之前重新读一遍
         await c.getCharacters();
         avatar = await findAvatar(charId, { name: character.manifest.name });
     }

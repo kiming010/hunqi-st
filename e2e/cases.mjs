@@ -726,6 +726,7 @@ add('懒加载角色（lazyLoadCharacters）打开时', async t => {
     // 刷新页面，再唤醒：TA 还在，不能多导一张
     await ui.close();
     const ui2 = await t.tavern(st);
+    await ui2.page.waitForFunction(() => SillyTavern.getContext().characters.some(x => x.name === '小雪')); // 列表偶尔比页面晚到
     t.check('准备好了：列表里是"浅"的卡', await ui2.ctx(c => c.characters.find(x => x.name === '小雪')?.shallow === true));
     await ui2.wakeFile(file);
     const cards = (await fs.readdir(st.charactersDir)).filter(f => f.startsWith('小雪'));
@@ -734,6 +735,22 @@ add('懒加载角色（lazyLoadCharacters）打开时', async t => {
     await ui2.deleteCurrentCharacter();
     await ui2.wakeFile(file);
     compareChats(t, before, await chatsOnDisk(st, (await ui2.now()).avatar));
+});
+
+add('手机和电脑同时开着：这边的角色列表是旧的，唤醒不能多导一张卡', async t => {
+    const st = await t.st();
+    const old = await t.tavern(st); // 先开着，后面的事它都不知道
+    const ui = await t.tavern(st, { model: await t.model() });
+    const avatar = await ui.createCharacter({ name: MAIN_NAME, first: '开场白' });
+    await ui.send('你好。');
+    const before = await chatsOnDisk(st, avatar);
+    const { file } = await ui.download(t.dir);
+    t.check('准备好了：这边还不知道有 TA', await old.ctx(c => !c.characters.some(x => x.name === '小雪')));
+    const wake = await old.wakeFile(file);
+    const cards = (await fs.readdir(st.charactersDir)).filter(f => f.startsWith('小雪'));
+    t.check('没有多出一张卡', cards.length === 1, `${cards.join('、')}｜${wake.msg}`);
+    t.check('打开的就是 TA', (await old.now()).avatar === avatar);
+    t.check('聊天没被动', JSON.stringify(await chatsOnDisk(st, avatar)) === JSON.stringify(before));
 });
 
 add('会"思考"的模型：草稿不能混进摘要', async t => {
