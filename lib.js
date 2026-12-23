@@ -359,6 +359,17 @@ export function cleanReply(s) {
 }
 
 /**
+ * 存档里的摘要，能不能接着给酒馆里这段聊天用。整理过的那几条，两边得一模一样；
+ * 不然酒馆里自己聊的话会被当成整理过的，摘要里还会混进这边没发生过的事。
+ * @param {{covered?:number}} summary
+ * @param {object[]} archived 存档里的消息，不含表头
+ * @param {object[]} theirs 酒馆里的消息，不含表头
+ */
+export function summaryFits(summary, archived, theirs) {
+    return theirs.slice(0, Number(summary?.covered) || 0).every((m, i) => m?.mes === archived[i]?.mes);
+}
+
+/**
  * 从第几条开始接着整理。平时就是上次整理到的地方；
  * 如果整理完以后删了几条、又聊回来，从第一条新的开始，不然它们会被当成整理过的。
  */

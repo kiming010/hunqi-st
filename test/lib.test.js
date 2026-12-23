@@ -9,7 +9,7 @@ import path from 'node:path';
 import {
     countMessages, parseJsonl, saveCharacter, listCharacters, loadCharacter,
     readSummary, writeSummary, chunkMessages, buildSummaryPrompt, putSummaryIntoChat, cleanText, cleanReply,
-    MemDir, zipDir, unzipToDir, crc32, findBoxRoot, findAvatarById, countLost, summaryStart,
+    MemDir, zipDir, unzipToDir, crc32, findBoxRoot, findAvatarById, countLost, summaryStart, summaryFits,
 } from '../lib.js';
 
 // ---------- 用 Node 的文件系统模拟浏览器的 FileSystemDirectoryHandle ----------
@@ -300,6 +300,19 @@ test('接着整理：整理完以后删了几条、又聊回来，新的那几�
     assert.equal(summaryStart(messages, null), 0);
     // 老版本 ST 的日期认不出来，就照旧按条数
     assert.equal(summaryStart(messages.map(m => ({ ...m, send_date: '2024-7-4 @12h 34m 56s 789ms' })), { covered: 6, updated_at: at(30) }), 6);
+});
+
+test('摘要能不能接着用：整理过的那几条，两边得一模一样', () => {
+    const msgs = (...texts) => texts.map(mes => ({ mes }));
+    const archived = msgs('一', '二', '甲三', '甲四');
+    const s = { covered: 4 };
+    assert.equal(summaryFits(s, archived, msgs('一', '二', '甲三', '甲四')), true, '一样的');
+    assert.equal(summaryFits(s, archived, msgs('一', '二', '甲三', '甲四', '五')), true, '酒馆里接着聊了');
+    assert.equal(summaryFits(s, archived, msgs('一', '二', '乙三')), false, '酒馆里短，自己聊了别的');
+    assert.equal(summaryFits(s, archived, msgs('一', '二', '乙三', '乙四', '乙五')), false, '酒馆里长，自己聊了别的');
+    assert.equal(summaryFits({ covered: 2 }, archived, msgs('一', '二', '乙三')), true, '分开以前就整理好的，照用');
+    assert.equal(summaryFits(s, archived.slice(0, 2), msgs('一', '二', '乙三')), false, '存档后来删短了');
+    assert.equal(summaryFits(undefined, archived, msgs('乙一')), true, '没有摘要，没什么可丢的');
 });
 
 test('摘要提示词：带上旧摘要和新对话', () => {

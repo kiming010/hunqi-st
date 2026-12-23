@@ -7,7 +7,7 @@
 //      zip 里的结构和记忆盒子文件夹一模一样，解压到 U 盘上就是一个记忆盒子。
 import {
     saveCharacter, listCharacters, loadCharacter,
-    readSummary, writeSummary, summaryStart, chunkMessages, buildSummaryPrompt,
+    readSummary, writeSummary, summaryStart, summaryFits, chunkMessages, buildSummaryPrompt,
     putSummaryIntoChat, countMessages, countLost, parseJsonl, cleanReply,
     MemDir, zipDir, unzipToDir, findBoxRoot, findAvatarById,
 } from './lib.js';
@@ -479,18 +479,19 @@ async function wakeFrom(root, charId) {
     let skipped = 0;
     let withSummary = 0;
     const differ = [];
+    const summaries = { ...character.summaries };
     for (const { file, raw } of character.chats) {
         const base = file.replace(/\.jsonl$/, '');
         const arr = parseJsonl(raw);
         if (stFiles.has(file)) {
             const theirs = await readStChat(avatar, file);
             const theirCount = countMessages(theirs);
-            if (theirCount >= countMessages(raw)) {
-                skipped++;
-                continue;
-            }
-            if (theirCount && countLost(parseJsonl(theirs).slice(1), arr.slice(1))) {
-                differ.push(base);
+            const theirMessages = parseJsonl(theirs).slice(1);
+            const longer = theirCount >= countMessages(raw);
+            if (longer || (theirCount && countLost(theirMessages, arr.slice(1)))) {
+                if (longer) skipped++;
+                else differ.push(base);
+                if (!summaryFits(summaries[file], arr.slice(1), theirMessages)) delete summaries[file];
                 continue;
             }
         }
@@ -499,7 +500,7 @@ async function wakeFrom(root, charId) {
         written++;
     }
 
-    await keepSummaries(charId, character.summaries).catch(e => console.warn('[记忆盒子] 摘要没能记进浏览器', e));
+    await keepSummaries(charId, summaries).catch(e => console.warn('[记忆盒子] 摘要没能记进浏览器', e));
 
     // 3. 打开 TA 上次在聊的那一段
     const active = character.manifest.active_chat;

@@ -685,6 +685,37 @@ add('换一家新酒馆：接着聊、接着整理，再搬一次家', async t =
     t.check('丙店：再存档，摘要是最新的', (await openZip((await ui3.download(t.dir)).file)).character.summaries[`${chat}.jsonl`]?.text === s2.shown);
 });
 
+add('两家酒馆各聊各的：没整理过的话，不能当成整理过', async t => {
+    const [a, b, c] = await Promise.all([t.st({ name: 'st-甲' }), t.st({ name: 'st-乙' }), t.st({ name: 'st-丙' })]);
+    const model = await t.model();
+    const ui = await t.tavern(a, { model });
+    await ui.createCharacter({ name: MAIN_NAME, first: '开场白' });
+    await ui.send('分开以前说的。');
+    const f1 = (await ui.download(t.dir)).file;
+
+    // 乙店比甲店短，丙店比甲店长，两家都有甲店没有的话
+    const others = [['乙', await t.tavern(b, { model }), 1], ['丙', await t.tavern(c, { model }), 3]];
+    for (const [shop, other, n] of others) {
+        await other.wakeFile(f1);
+        for (let i = 1; i <= n; i++) await other.send(`只在${shop}店说的第 ${i} 句。`);
+    }
+    for (let i = 1; i <= 2; i++) await ui.send(`只在甲店说的第 ${i} 句。`);
+    const s1 = await ui.summarize();
+    const f2 = (await ui.download(t.dir)).file;
+
+    for (const [shop, other, n] of others) {
+        const before = (await other.now()).messages;
+        const wake = await other.wakeFile(f2);
+        t.check(`${shop}店：唤醒没动这段聊天`, (await other.now()).messages === before, wake.msg);
+        const from = model.state.requests.length;
+        await other.summarize();
+        const asked = model.state.requests.slice(from).filter(r => r.isSummary).map(r => r.text).join('\n');
+        const sent = Array.from({ length: n }, (_, i) => asked.includes(`只在${shop}店说的第 ${i + 1} 句`)).filter(Boolean).length;
+        t.check(`${shop}店：自己的话都送去整理了`, sent === n, `${sent}/${n} 句`);
+        t.check(`${shop}店：没有把甲店的摘要当成自己的`, !asked.includes(s1.shown));
+    }
+});
+
 add('懒加载角色（lazyLoadCharacters）打开时', async t => {
     const st = await t.st({ lazy: true });
     const ui = await t.tavern(st, { model: await t.model() });
